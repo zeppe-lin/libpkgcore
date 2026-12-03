@@ -1,4 +1,4 @@
-LIBPKGCORE(7)
+LIBPKGCORE(7) "@PACKAGE_STRING@"
 
 # NAME
 
@@ -85,5 +85,10 @@ External synchronization is required.
 *db\_lock*(3),
 *fs\_utils*(3),
 *pkgutil*(3)
+
+# REPORTING BUGS
+
+Report bugs to: @PACKAGE_BUGREPORT@++
+Project homepage: @PACKAGE_URL@
 
 ; vim: ft=scdoc cc=72 tw=70

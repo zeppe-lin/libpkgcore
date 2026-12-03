@@ -1,4 +1,19 @@
+conf = configuration_data()
+
+foreach k, v: pkg_meta + install_paths
+  conf.set_quoted(k, v)
+endforeach
+
+conf.set10('ENABLE_EXTRACT_ACL', get_option('extract_acl'))
+conf.set10('ENABLE_EXTRACT_XATTR', get_option('extract_xattr'))
+
+configure_file(
+  output: 'libpkgcore-config.h',
+  configuration: conf,
+)
+
 public_inc = include_directories('../include')
+internal_inc = include_directories('.')
 
 libpkgcore = library(
   'pkgcore',

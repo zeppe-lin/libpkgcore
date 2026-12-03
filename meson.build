@@ -11,12 +11,16 @@ project(
   ],
 )
 
+prefix = get_option('prefix')
+
+library_kind = get_option('default_library')
+if library_kind == 'both'
+  error('libpkgcore requires separate shared and static builds')
+endif
+
 want_static = get_option('link_mode') == 'static'
-if want_static and get_option('default_library') == 'both'
-  error('''
-Invalid configuration: link_mode=static requires default_library=static.
-See project README: Link Mode.
-''')
+if (library_kind == 'static') != want_static
+  error('default_library and link_mode must both select shared or static')
 endif
 
 libarchive_dep = dependency(
@@ -26,6 +30,22 @@ libarchive_dep = dependency(
 )
 
 pkgconf = import('pkgconfig')
+
+pkg_meta = {
+  'PACKAGE_NAME': meson.project_name(),
+  'PACKAGE_VERSION': meson.project_version(),
+  'PACKAGE_STRING': meson.project_name() + ' ' + meson.project_version(),
+  'PACKAGE_BUGREPORT': 'https://github.com/zeppe-lin/libpkgcore/issues',
+  'PACKAGE_URL': 'https://github.com/zeppe-lin/libpkgcore',
+}
+
+install_paths = {
+  'PREFIX': prefix,
+  'SYSCONFDIR': get_option('sysconfdir'),
+  'SHAREDSTATEDIR': get_option('sharedstatedir'),
+  'BINDIR': prefix / get_option('bindir'),
+  'SBINDIR': prefix / get_option('sbindir'),
+}
 
 subdir('internal')
 subdir('src')

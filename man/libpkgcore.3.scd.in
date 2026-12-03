@@ -1,4 +1,4 @@
-LIBPKGCORE(3)
+LIBPKGCORE(3) "@PACKAGE_STRING@"
 
 # NAME
 
@@ -32,4 +32,9 @@ The API is C++11 and later.
 *pkgutil*(3),
 *libpkgcore*(7)
 
-; vim: ft=scdoc
+# REPORTING BUGS
+
+Report bugs to: @PACKAGE_BUGREPORT@++
+Project homepage: @PACKAGE_URL@
+
+; vim: ft=scdoc cc=72 tw=70

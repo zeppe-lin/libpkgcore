@@ -91,20 +91,20 @@ using __gnu_cxx::stdio_filebuf;
  * \var pkgutil::PKG_DB
  * \brief Path to the package database file (relative to root).
  */
-const char* pkgutil::PKG_DB         = "var/lib/pkg/db";
+const char* pkgutil::PKG_DB         = SHAREDSTATEDIR"/pkg/db";
 
 /*!
  * \var pkgutil::PKG_DIR
  * \brief Path to the package directory (relative to root, for
  *        locking).
  */
-const char* pkgutil::PKG_DIR        = "var/lib/pkg";
+const char* pkgutil::PKG_DIR        = SHAREDSTATEDIR"/pkg";
 
 /*!
  * \var pkgutil::PKG_REJECTED
  * \brief Path to the rejected files directory (relative to root).
  */
-const char* pkgutil::PKG_REJECTED   = "var/lib/pkg/rejected";
+const char* pkgutil::PKG_REJECTED   = SHAREDSTATEDIR"/pkg/rejected";
 
 /*!
  * \var pkgutil::VERSION_DELIM
@@ -123,15 +123,13 @@ const char* pkgutil::PKG_EXT        = ".pkg.tar";
  * \var pkgutil::LDCONFIG_CONF
  * \brief Path to the ldconfig configuration file (relative to root).
  */
-const char* pkgutil::LDCONFIG_CONF  = "/etc/ld.so.conf";
+const char* pkgutil::LDCONFIG_CONF  = SYSCONFDIR"/ld.so.conf";
 
 /*!
  * \var pkgutil::LDCONFIG
  * \brief Path to the ldconfig utility executable.
  */
-const char* pkgutil::LDCONFIG       = "/sbin/ldconfig";
-//                                  or /usr/sbin/ldconfig,
-//                                  check system
+const char* pkgutil::LDCONFIG       = SBINDIR"/ldconfig";
 
 //! @}
 

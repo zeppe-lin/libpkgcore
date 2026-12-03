@@ -1,4 +1,4 @@
-FS_UTILS(3)
+FS_UTILS(3) "@PACKAGE_STRING@"
 
 # NAME
 
@@ -59,5 +59,10 @@ Callers must ensure correctness of paths.
 *db\_lock*(3),
 *pkgutil*(3),
 *libpkgcore*(7)
+
+# REPORTING BUGS
+
+Report bugs to: @PACKAGE_BUGREPORT@++
+Project homepage: @PACKAGE_URL@
 
 ; vim: ft=scdoc cc=72 tw=70

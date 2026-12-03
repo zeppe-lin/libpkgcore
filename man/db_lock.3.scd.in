@@ -1,4 +1,4 @@
-DB_LOCK(3)
+DB_LOCK(3) "@PACKAGE_STRING@"
 
 # NAME
 
@@ -61,5 +61,10 @@ Behavior depends on platform locking guarantees.
 *fs\_utils*(3),
 *pkgutil*(3),
 *libpkgcore*(7)
+
+# REPORTING BUGS
+
+Report bugs to: @PACKAGE_BUGREPORT@++
+Project homepage: @PACKAGE_URL@
 
 ; vim: ft=scdoc cc=72 tw=70
