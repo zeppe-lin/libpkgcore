@@ -47,7 +47,6 @@ install_paths = {
   'SBINDIR': prefix / get_option('sbindir'),
 }
 
-subdir('internal')
 subdir('src')
 subdir('man')
 subdir('tests')
