@@ -2,7 +2,7 @@ if get_option('manpages')
   scdoc = find_program('scdoc')
 
   foreach section, pages: {
-    '3': [ 'db_lock', 'fs_utils', 'pkgutil' ],
+    '3': [ 'db_lock', 'fs_utils', 'libpkgcore', 'pkgutil' ],
     '7': [ 'libpkgcore' ],
   }
     foreach page: pages

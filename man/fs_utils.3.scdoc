@@ -58,6 +58,6 @@ Callers must ensure correctness of paths.
 *unlink*(2),
 *db\_lock*(3),
 *pkgutil*(3),
-*libpkgutil*(7)
+*libpkgcore*(7)
 
 ; vim: ft=scdoc cc=72 tw=70

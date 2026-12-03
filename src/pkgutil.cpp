@@ -136,6 +136,25 @@ const char* pkgutil::LDCONFIG       = "/sbin/ldconfig";
 //! @}
 
 /*!
+ * \copydoc pkgcore_features()
+ */
+unsigned int
+pkgcore_features() noexcept
+{
+  unsigned int flags = PKGCORE_FEAT_NONE;
+
+#if ENABLE_EXTRACT_ACL
+  flags |= PKGCORE_FEAT_ACL;
+#endif
+
+#if ENABLE_EXTRACT_XATTR
+  flags |= PKGCORE_FEAT_XATTR;
+#endif
+
+  return flags;
+}
+
+/*!
  * \brief Constructor for pkgutil class.
  * \param name Name of the utility using pkgutil
  *             (e.g., "pkgadd", "pkgrm").
@@ -1198,12 +1217,12 @@ pkgutil::pkg_install(const std::string& filename,
     auto flags = ARCHIVE_EXTRACT_OWNER | ARCHIVE_EXTRACT_PERM
                | ARCHIVE_EXTRACT_TIME  | ARCHIVE_EXTRACT_UNLINK;
 
-#ifdef ENABLE_EXTRACT_ACL
+#if ENABLE_EXTRACT_ACL
     // Enable ACL extraction if compiled with ACL support
     flags |= ARCHIVE_EXTRACT_ACL;
 #endif
 
-#ifdef ENABLE_EXTRACT_XATTR
+#if ENABLE_EXTRACT_XATTR
     // Enable XATTR extraction if compiled with XATTR support
     flags |= ARCHIVE_EXTRACT_XATTR;
 #endif
@@ -1642,23 +1661,4 @@ pkgutil::pkg_footprint(const std::string& filename)
     // Newline for next file footprint entry
     std::cout << '\n';
   }
-}
-
-/*!
- * \brief Prints the versions of the pkgutil library and
- *        enabled/disabled features.
- */
-void
-pkgutil::print_version()
-    const
-{
-  std::cout << PACKAGE_NAME << " " << PACKAGE_VERSION << std::endl;
-  std::cout << "Features:";
-#ifdef ENABLE_EXTRACT_ACL
-  std::cout << " acl";
-#endif
-#ifdef ENABLE_EXTRACT_XATTR
-  std::cout << " xattr";
-#endif
-  std::cout << std::endl;
 }

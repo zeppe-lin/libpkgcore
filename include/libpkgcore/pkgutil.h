@@ -21,6 +21,34 @@
 class db_lock; // Forward declaration
 
 /*!
+ * \brief Bitmask flags describing optional compile-time extraction
+ *        capabilities in libpkgcore.
+ *
+ * Values can be combined with bitwise OR (`|`) and tested with
+ * bitwise AND (`&`).
+ */
+enum pkgcore_feature_flags : unsigned int {
+  /*! \brief No optional extraction features enabled. */
+  PKGCORE_FEAT_NONE  = 0u,
+
+  /*! \brief Archive ACL extraction support enabled. */
+  PKGCORE_FEAT_ACL   = 1u << 0,
+
+  /*! \brief Archive extended attribute (xattr) extraction support
+   *         enabled. */
+  PKGCORE_FEAT_XATTR = 1u << 1,
+};
+
+/*!
+ * \brief Returns a bitmask of optional features enabled in the
+ *        linked libpkgcore build.
+ *
+ * \return Bitwise OR combination of \ref pkgcore_feature_flags
+ *         values, or \ref PKGCORE_FEAT_NONE if none are enabled.
+ */
+unsigned int pkgcore_features() noexcept;
+
+/*!
  * \class pkgutil
  * \brief Provides core package management functionalities.
  *
@@ -245,12 +273,6 @@ public:
    * contents without installing them.
   */
   void pkg_footprint(const std::string& filename) const;
-
-  /*!
-   * \brief Prints the versions of the pkgutil library and
-   *        enabled/disabled features.
-   */
-  void print_version() const;
 
   /*!
    * \brief Getter for the packages map (read-only).

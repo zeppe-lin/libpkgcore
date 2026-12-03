@@ -9,6 +9,14 @@ pkgutil - package database and installation utility
 ```
 #include <libpkgcore/pkgutil.h>
 
+enum pkgcore_feature_flags : unsigned int {
+    PKGCORE_FEAT_NONE  = 0u,
+    PKGCORE_FEAT_ACL   = 1u << 0,
+    PKGCORE_FEAT_XATTR = 1u << 1,
+};
+
+unsigned int pkgcore_features() noexcept;
+
 class pkgutil {
 public:
     pkgutil(const std::string& name);
@@ -40,7 +48,6 @@ public:
 
     void ldconfig() const;
     void pkg_footprint(const std::string& filename) const;
-    void print_version() const;
 
     const packages_t& getPackages() const;
 };
@@ -101,6 +108,13 @@ Internal state includes:
 
 *pkg\_footprint()*
 	Prints archive contents in footprint format.
+
+# FEATURES
+
+*pkgcore\_features()* returns a bitmask of optional build features
+enabled in the linked library (such as *PKGCORE\_FEAT\_ACL* and
+*PKGCORE\_FEAT\_XATTR*, or *PKGCORE\_FEAT\_NONE* when none are
+active).
 
 # SYSTEM INTEGRATION
 
