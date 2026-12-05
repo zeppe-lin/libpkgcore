@@ -73,13 +73,18 @@ Internal state includes:
 # DATABASE OPERATIONS
 
 *db\_open()*
-	Loads package database into memory.
+	Loads the package database into memory, replacing the previous root
+	and snapshot only after a successful read. Uncommitted changes to the
+	previous snapshot are discarded on success.
 
 *db\_commit()*
 	Writes in-memory state to disk using a safe write strategy.
 
 *db\_add\_pkg()*
-	Adds package to in-memory database.
+	Adds package to in-memory database. The supplied manifest must
+	describe the installed package state after policy filtering, not
+	necessarily the raw archive manifest. Persistence requires
+	*db\_commit()*; install policy remains the caller's responsibility.
 
 *db\_find\_pkg()*
 	Checks for existence.

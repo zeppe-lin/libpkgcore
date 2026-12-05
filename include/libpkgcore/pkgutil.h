@@ -116,7 +116,9 @@ public:
    * \details
    * This method opens and reads the package database file from the
    * specified root path.  It loads package information into the
-   * internal `packages` map for subsequent operations.
+   * internal `packages` map for subsequent operations. A successful
+   * open replaces the previous snapshot; a failed open leaves it intact.
+   * Opening another root discards uncommitted in-memory changes.
    */
   void db_open(const std::string& path);
 
@@ -143,6 +145,8 @@ public:
    * This method adds a new package record to the internal `packages`
    * map.  Note that this method does not directly write to the
    * database file; `db_commit()` must be called to persist changes.
+   * The caller supplies the resolved installed manifest after policy
+   * filtering, not necessarily the raw archive manifest.
    */
   void db_add_pkg(const std::string& name, const pkginfo_t& info);
 

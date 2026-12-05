@@ -204,8 +204,8 @@ pkgutil::db_open(const std::string& path)
   /*
    * Read database from file.
    */
-  root = trim_filename(path + "/");
-  const std::string filename = root + PKG_DB;
+  std::string new_root = trim_filename(path + "/");
+  const std::string filename = new_root + PKG_DB;
 
   int fd = open(filename.c_str(), O_RDONLY);
   if (fd == -1)
@@ -224,36 +224,31 @@ pkgutil::db_open(const std::string& path)
                              filename + ": input stream error");
   }
 
-  while (!in.eof())
+  packages_t loaded;
+  std::string name;
+  while (std::getline(in, name))
   {
-    /*
-     * Read record from database file.
-     */
-    std::string name;
+    if (name.empty())
+      continue;
+
     pkginfo_t info;
+    if (!std::getline(in, info.version))
+      throw std::runtime_error("incomplete package record in " + filename);
 
-    getline(in, name);
-    getline(in, info.version);
-
-    for (;;)
-    {
-      std::string file;
-      getline(in, file);
-
-      if (file.empty())
-      {
-        // End of record
-        break;
-      }
-
-      info.files.insert(info.files.end(), file);
-    }
+    std::string file;
+    while (std::getline(in, file) && !file.empty())
+      info.files.insert(file);
 
     if (!info.files.empty())
-    {
-      packages[name] = info;
-    }
+      loaded[name] = std::move(info);
   }
+
+  if (in.bad() || !in.eof())
+    throw std::runtime_error("could not read " + filename);
+
+  // Publish the root and its database together, only after a successful read.
+  root.swap(new_root);
+  packages.swap(loaded);
 
 #ifndef NDEBUG
   std::cerr << packages.size() << " packages found in database"

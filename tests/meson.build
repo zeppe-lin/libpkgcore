@@ -13,4 +13,13 @@ if get_option('tests').allowed()
     include_directories: include_directories('../src'),
   )
   test('ldconfig propagates child failure', ldconfig_test)
+
+  database_test = executable(
+    'pkgutil-database-test',
+    'pkgutil_database.cpp',
+    dependencies: libpkgcore_dep,
+  )
+  test('pkgutil database and lock invariants', database_test,
+    args: [install_paths['SHAREDSTATEDIR'].strip('/'),
+           install_paths['SYSCONFDIR'].strip('/')])
 endif
