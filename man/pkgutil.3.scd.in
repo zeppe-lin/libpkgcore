@@ -21,7 +21,11 @@ class pkgutil {
 public:
     pkgutil(const std::string& name);
 
-    void db_open(const std::string& path);
+    ~pkgutil();
+    pkgutil(const pkgutil&) = delete;
+    pkgutil& operator=(const pkgutil&) = delete;
+
+    void db_open(const std::string& path, bool exclusive);
     void db_commit();
 
     void db_add_pkg(const std::string& name, const pkginfo_t& info);
@@ -66,22 +70,29 @@ methods for synchronization with on-disk state.
 Internal state includes:
 
 - root (filesystem root)
+- owned database lock and access mode
 - packages (map of installed packages)
 
-*db\_open()* must succeed before database mutations, conflict checks,
-package extraction or ldconfig execution. Archive inspection and footprint
+*db\_open()* must succeed before database queries, mutations, conflict checks,
+package extraction or ldconfig execution. Mutations, commit, extraction
+and ldconfig require an exclusive session. Archive inspection and footprint
 generation do not require an open database.
 
 # DATABASE OPERATIONS
 
 *db\_open()*
 	Resolves the caller-selected nonempty root to an absolute path and
-	loads the package database into memory, replacing the previous root
-	and snapshot only after a successful read. Uncommitted changes to the
-	previous snapshot are discarded on success.
+	acquires a non-blocking lock (exclusive for true, shared for false),
+	then reads the regular database file through the locked directory.
+	Reopening the same root retains its lock and requires the same access
+	mode. A successful switch releases the previous lock and snapshot;
+	failure leaves both intact. Reopening discards uncommitted changes
+	on success. Do not acquire a separate db_lock before calling this
+	method; the session owns the lock.
 
 *db\_commit()*
-	Writes in-memory state to disk using a safe write strategy.
+	Writes in-memory state through the locked directory using a temporary
+	file, backup and rename. This is not a filesystem transaction.
 
 *db\_add\_pkg()*
 	Adds package to in-memory database. The supplied manifest must

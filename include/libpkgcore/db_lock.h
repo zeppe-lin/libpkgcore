@@ -13,7 +13,6 @@
 
 #include <string>
 
-#include <dirent.h>
 
 /*!
  * \class db_lock
@@ -51,9 +50,13 @@ public:
   db_lock& operator=(const db_lock&) = delete;
 
 private:
-  /*!
-   * \var dir
-   * \brief Directory stream for the locked database directory.
-   */
-  DIR* dir;
+  friend class pkgutil;
+
+  static std::string resolve_root(const std::string& root);
+  void verify() const;
+
+  std::string root_path;
+  int root_fd;
+  int directory_fd;
+  bool exclusive;
 };

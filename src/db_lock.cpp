@@ -9,105 +9,89 @@
  * \copyright See COPYING for license terms and COPYRIGHT for notices.
  */
 #include "libpkgcore/db_lock.h"
-#include "libpkgcore/fs_utils.h" // For trim_filename
-#include "libpkgcore/pkgutil.h"  // pkgutil::PKG_DIR
+#include "libpkgcore/pkgutil.h"
+#include "package_path.h"
 
-#include <stdexcept>  // For std::runtime_error
-#include <string>
-#include <dirent.h>
+#include <cstdlib>
+#include <memory>
 #include <sys/file.h>
-#include <unistd.h>
-#include <cerrno>
-#include <iostream>   // XXX For cerr in debug
-                      // XXX (consider removing in final version)
-#include <cstring>
 
-/*!
- * \brief Constructor for the db_lock class, acquires a lock on the
- *        package database directory.
- * \param root The root directory containing the package database.
- * \param exclusive A boolean indicating whether to acquire an
- *                  exclusive lock (true) or a shared lock (false).
- *                  If false (shared lock requested), a non-blocking
- *                  shared lock is attempted.
- * \throws std::runtime_error If the lock directory cannot be
- *          opened or if locking fails due to system errors, or if a
- *          non-blocking lock fails.
- *
- * \details
- * This constructor attempts to acquire a lock (exclusive or shared)
- * on the package database directory to prevent concurrent access and
- * data corruption.  It opens the directory specified by `PKG_DIR`
- * within the `root` directory and uses `flock()` to acquire the
- * requested lock type.
- *
- * If an exclusive lock is requested and cannot be acquired
- * immediately (because another process holds a lock), or if any error
- * occurs during directory opening or locking (excluding `EWOULDBLOCK`
- * for non-blocking lock attempts), a `std::runtime_error` is thrown.
- *
- * If a non-blocking lock is requested (either exclusive or shared)
- * and the lock cannot be acquired immediately (returns
- * `EWOULDBLOCK`), a `std::runtime_error` is thrown with a message
- * indicating that the database is locked by another process.
- */
-db_lock::db_lock(const std::string& root, bool exclusive)
-    : dir(nullptr)
+namespace {
+
+// The database and its lock use the same directory descriptor. Refuse
+// symlink parents, including a symlink substituted for the state directory.
+int open_database_directory(int root_fd)
 {
-  const std::string dirname = trim_filename(root + std::string("/") +
-                                            pkgutil::PKG_DIR);
+  const std::string path(pkgutil::PKG_DB);
+  package_path::descriptor parent(openat(root_fd, ".", package_path::directory_flags));
+  if (parent.get() < 0)
+    package_path::fail("could not open root", path, errno);
+  if (!package_path::open_parent(parent, package_path::components(path), path))
+    package_path::fail("could not open database directory", path, ENOENT);
+  const int fd = openat(parent.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0)
+    package_path::fail("could not open database directory", path, errno);
+  return fd;
+}
 
-  if (!(dir = opendir(dirname.c_str())))
-  {
-    throw std::runtime_error(
-        std::string("could not read directory ") + dirname + ": " +
-        strerror(errno));
-  }
+bool same_directory(int lhs, int rhs)
+{
+  struct stat a, b;
+  if (fstat(lhs, &a) < 0 || fstat(rhs, &b) < 0)
+    package_path::fail("could not inspect", "database authority", errno);
+  return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
 
-  if (flock(dirfd(dir),
-        (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == -1)
+} // namespace
+
+std::string db_lock::resolve_root(const std::string& root)
+{
+  if (root.empty() || root.find('\0') != std::string::npos)
+    throw std::runtime_error("invalid package root");
+  std::unique_ptr<char, decltype(&free)> resolved(realpath(root.c_str(), nullptr), free);
+  if (!resolved)
+    package_path::fail("could not resolve root", root, errno);
+  return resolved.get();
+}
+
+db_lock::db_lock(const std::string& root, bool exclusive)
+    : root_path(resolve_root(root)), root_fd(-1), directory_fd(-1), exclusive(exclusive)
+{
+  package_path::descriptor selected(open(root_path.c_str(),
+      package_path::directory_flags | O_NOFOLLOW));
+  if (selected.get() < 0)
+    package_path::fail("could not open root", root_path, errno);
+  package_path::descriptor directory(open_database_directory(selected.get()));
+  if (flock(directory.get(), (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) < 0)
   {
     const int error = errno;
     if (error == EWOULDBLOCK)
-    {
-      closedir(dir);
-      dir = nullptr;
-
-      throw std::runtime_error(
-          "package database is currently locked by another process");
-    }
-    else
-    {
-      closedir(dir);
-      dir = nullptr;
-
-      throw std::runtime_error(
-          std::string("could not lock directory ") + dirname + ": " +
-          strerror(error));
-    }
+      throw std::runtime_error("package database is currently locked by another process");
+    package_path::fail("could not lock database directory", root_path, error);
   }
+  root_fd = selected.release();
+  directory_fd = directory.release();
 }
 
-/*!
- * \brief Destructor for the db_lock class, releases the lock on the
- *        package database directory.
- *
- * \details
- * This destructor releases the lock acquired by the `db_lock`
- * constructor on the package database directory.  It uses
- * `flock(LOCK_UN)` to release the lock and `closedir()` to close the
- * directory stream.
- *
- * It's crucial to ensure that `db_lock` objects are properly
- * destroyed to release the lock and allow other processes to access
- * the database.
- */
+// Detect a replaced root or state directory before using pathname-based
+// package operations. This is not a defense against concurrent rename races.
+void db_lock::verify() const
+{
+  package_path::descriptor selected(open(root_path.c_str(),
+      package_path::directory_flags | O_NOFOLLOW));
+  if (selected.get() < 0)
+    package_path::fail("could not open root", root_path, errno);
+  if (!same_directory(root_fd, selected.get()))
+    throw std::runtime_error("package root changed while database was open");
+  package_path::descriptor directory(open_database_directory(selected.get()));
+  if (!same_directory(directory_fd, directory.get()))
+    throw std::runtime_error("package database directory changed while locked");
+}
+
 db_lock::~db_lock()
 {
-  if (dir)
-  {
-    flock(dirfd(dir), LOCK_UN);
-    closedir(dir);
-    dir = nullptr;
-  }
+  // Closing releases the flock when the last reference to the open file
+  // description is gone. Do not explicitly unlock an inherited description.
+  close(directory_fd);
+  close(root_fd);
 }

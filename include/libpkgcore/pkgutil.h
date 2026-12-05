@@ -13,6 +13,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility> // For std::pair
@@ -106,10 +107,14 @@ public:
    * the library consumer.
    */
   pkgutil(const std::string& name);
+  ~pkgutil();
+  pkgutil(const pkgutil&) = delete;
+  pkgutil& operator=(const pkgutil&) = delete;
 
   /*!
    * \brief Opens the package database.
    * \param path Root path where the database is located.
+   * \param exclusive Acquire a write lock if true, or a read lock if false.
    * \throws std::runtime_error If the database cannot be opened or
    *                            read.
    *
@@ -118,9 +123,11 @@ public:
    * specified root path.  It loads package information into the
    * internal `packages` map for subsequent operations. A successful
    * open replaces the previous snapshot; a failed open leaves it intact.
-   * Opening another root discards uncommitted in-memory changes.
+   * The instance owns the lock until destruction or a successful open of
+   * another root. Reopening the same root requires the same access mode.
+   * Opening a database discards uncommitted in-memory changes on success.
    */
-  void db_open(const std::string& path);
+  void db_open(const std::string& path, bool exclusive);
 
   /*!
    * \brief Commits changes to the package database.
@@ -295,6 +302,7 @@ public:
    * utilities to query the package database.
    */
   const packages_t& getPackages() const {
+    require_open();
     return packages;
   }
 
@@ -351,6 +359,8 @@ public:
 
 private:
   void require_open() const;
+  void require_write() const;
+  std::unique_ptr<db_lock> lock;
 
   /*!
    * \var utilname

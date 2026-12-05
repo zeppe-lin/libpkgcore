@@ -41,8 +41,7 @@ All operations mutate or query this structure.
 
 Typical flow:
 
-. acquire lock (db_lock)
-. pkgutil::db_open()
+. pkgutil::db_open(root, exclusive)
 . perform operations
 . pkgutil::db_commit()
 
@@ -78,17 +77,20 @@ Consumers must not present signal deferral as an atomicity guarantee.
 
 The library is not thread-safe.
 
-Callers must serialize all access to a *pkgutil* instance and acquire
-an exclusive *db\_lock*(3) before opening a database for mutation.
-Hold that lock across filesystem changes, database commit, and the
-associated system integration operations. Read-only consumers may
-hold shared locks across their entire observation. Writers and readers
-must use the same database directory for locking.
+A *pkgutil* instance acquires and owns a non-blocking database lock
+when opening a root. Read-only sessions hold a shared lock; mutations,
+commit and ldconfig require an exclusive lock. The lock and snapshot
+are bound to the selected root and database directory, and remain
+active until destruction or a successful switch to another root.
+Failed opens do not release the active session. A session cannot be
+copied or silently change its access mode.
 
-Locks are advisory and caller-managed. The library does not verify
-that the caller holds a lock, and it does not synchronize access to
-process-wide state such as the current working directory. Concurrent
-package operations in the same process are not supported.
+Locks are advisory. All participants must use the same database
+directory. Callers must serialize access to a *pkgutil* instance and
+must not concurrently change the selected root or use inherited
+sessions after fork. The library does not synchronize process-wide
+state such as the current working directory. Concurrent package
+operations in the same process are not supported.
 
 # SEE ALSO
 

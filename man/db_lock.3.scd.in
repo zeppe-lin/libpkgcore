@@ -58,8 +58,11 @@ or moved.
 
 # NOTES
 
-This class relies on DIR\* and underlying filesystem semantics.
-Behavior depends on platform locking guarantees.
+The lock is held on an opened directory descriptor. Intermediate
+symlinks in the database control path are refused. The selected root
+may itself be an explicitly selected symlink, resolved before locking.
+Behavior depends on platform locking guarantees. *pkgutil*(3) owns
+its own lock; callers must not separately pre-lock its database.
 
 # SEE ALSO
 

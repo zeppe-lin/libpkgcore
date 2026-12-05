@@ -271,11 +271,22 @@ pkgutil::pkgutil(const std::string& name)
 {
 }
 
+pkgutil::~pkgutil() = default;
+
 void
 pkgutil::require_open() const
 {
-  if (root.empty())
+  if (!lock)
     throw std::runtime_error("package database has not been opened");
+}
+
+void
+pkgutil::require_write() const
+{
+  require_open();
+  if (!lock->exclusive)
+    throw std::runtime_error("package database is open for reading only");
+  lock->verify();
 }
 
 /*!
@@ -314,30 +325,41 @@ pkgutil::require_open() const
  * Records are separated by blank lines.
  */
 void
-pkgutil::db_open(const std::string& path)
+pkgutil::db_open(const std::string& path, bool exclusive)
 {
   /*
    * Read database from file.
    */
-  if (path.empty() || path.find('\0') != std::string::npos)
-    throw std::runtime_error("invalid package root");
-  // Resolve the caller-selected root once. A later chdir must not retarget
-  // database and package operations that use the stored root.
-  std::unique_ptr<char, decltype(&free)> resolved(realpath(path.c_str(), nullptr), free);
-  if (!resolved)
-    throw std::runtime_error("could not resolve root " + path + ": " + strerror(errno));
-  std::string new_root = resolved.get();
+  const std::string selected = db_lock::resolve_root(path);
+  std::unique_ptr<db_lock> pending;
+  db_lock* authority = lock.get();
+  if (authority && authority->root_path == selected)
+  {
+    if (authority->exclusive != exclusive)
+      throw std::runtime_error("cannot change database access mode while open");
+  }
+  else
+  {
+    pending.reset(new db_lock(selected, exclusive));
+    authority = pending.get();
+  }
+  authority->verify();
+  std::string new_root = authority->root_path;
   if (new_root.back() != '/') new_root += '/';
   const std::string filename = new_root + PKG_DB;
 
-  int fd = open(filename.c_str(), O_RDONLY);
-  if (fd == -1)
-  {
-    throw std::runtime_error(std::string("could not open ") +
-                             filename + ": " + strerror(errno));
-  }
+  const int fd = openat(authority->directory_fd, "db",
+                        O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0)
+    package_path::fail("could not open", filename, errno);
+  package_path::descriptor database(fd);
+  struct stat status;
+  if (fstat(fd, &status) < 0)
+    package_path::fail("could not inspect", filename, errno);
+  if (!S_ISREG(status.st_mode))
+    throw std::runtime_error("package database is not a regular file: " + filename);
 
-  stdio_filebuf<char> filebuf(fd, std::ios::in,
+  stdio_filebuf<char> filebuf(database.release(), std::ios::in,
       static_cast<size_t>(getpagesize()));
 
   std::istream in(&filebuf);
@@ -373,8 +395,10 @@ pkgutil::db_open(const std::string& path)
     throw std::runtime_error("could not read " + filename);
 
   // Publish the root and its database together, only after a successful read.
+  authority->verify();
   root.swap(new_root);
   packages.swap(loaded);
+  if (pending) lock.swap(pending);
 
 #ifndef NDEBUG
   std::cerr << packages.size() << " packages found in database"
@@ -422,7 +446,13 @@ pkgutil::db_open(const std::string& path)
 void
 pkgutil::db_commit()
 {
-  require_open();
+  require_write();
+  const int directory = lock->directory_fd;
+  struct stat status;
+  if (fstatat(directory, "db", &status, AT_SYMLINK_NOFOLLOW) < 0)
+    package_path::fail("could not inspect", root + PKG_DB, errno);
+  if (!S_ISREG(status.st_mode))
+    throw std::runtime_error("package database is not a regular file: " + root + PKG_DB);
   const std::string dbfilename     = root + PKG_DB;
   const std::string dbfilename_new = dbfilename +
                                      ".incomplete_transaction";
@@ -431,7 +461,7 @@ pkgutil::db_commit()
   /*
    * Remove failed transaction (if it exists) from previous attempt.
    */
-  if (unlink(dbfilename_new.c_str()) == -1 && errno != ENOENT)
+  if (unlinkat(directory, "db.incomplete_transaction", 0) == -1 && errno != ENOENT)
   {
     throw std::runtime_error(std::string("could not remove ") +
                              dbfilename_new + ": " + strerror(errno));
@@ -440,7 +470,8 @@ pkgutil::db_commit()
   /*
    * Write new database to a temporary file first.
    */
-  int fd_new = creat(dbfilename_new.c_str(), 0444);
+  int fd_new = openat(directory, "db.incomplete_transaction",
+                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0444);
   if (fd_new == -1)
   {
     throw std::runtime_error(std::string("could not create ") +
@@ -488,13 +519,13 @@ pkgutil::db_commit()
   /*
    * Relink database backup.
    */
-  if (unlink(dbfilename_bak.c_str()) == -1 && errno != ENOENT)
+  if (unlinkat(directory, "db.backup", 0) == -1 && errno != ENOENT)
   {
     throw std::runtime_error(std::string("could not remove ") +
                              dbfilename_bak + ": " + strerror(errno));
   }
 
-  if (link(dbfilename.c_str(), dbfilename_bak.c_str()) == -1)
+  if (linkat(directory, "db", directory, "db.backup", 0) == -1)
   {
     throw std::runtime_error(std::string("could not create ") +
                              dbfilename_bak + ": " + strerror(errno));
@@ -503,7 +534,7 @@ pkgutil::db_commit()
   /*
    * Move new database into place, making the transaction atomic.
    */
-  if (rename(dbfilename_new.c_str(), dbfilename.c_str()) == -1)
+  if (renameat(directory, "db.incomplete_transaction", directory, "db") == -1)
   {
     throw std::runtime_error(std::string("could not rename ") +
                              dbfilename_new + " to " + dbfilename +
@@ -531,7 +562,7 @@ pkgutil::db_commit()
 void
 pkgutil::db_add_pkg(const std::string& name, const pkginfo_t& info)
 {
-  require_open();
+  require_write();
   for (const auto& file : info.files)
     package_path::components(file);
   packages[name] = info;
@@ -552,6 +583,7 @@ pkgutil::db_add_pkg(const std::string& name, const pkginfo_t& info)
 bool
 pkgutil::db_find_pkg(const std::string& name)
 {
+  require_open();
   return (packages.find(name) != packages.end());
 }
 
@@ -582,7 +614,7 @@ void
 pkgutil::db_rm_pkg(const std::string& name,
                    const std::set<std::string>& keep_list)
 {
-  require_open();
+  require_write();
   const auto package = packages.find(name);
   if (package == packages.end())
     return;
@@ -608,7 +640,7 @@ void
 pkgutil::db_rm_files(std::set<std::string> files,
                      const std::set<std::string>& keep_list)
 {
-  require_open();
+  require_write();
   for (const auto& file : files)
     package_path::components(file);
   files_t deletions = files;
@@ -673,6 +705,7 @@ pkgutil::db_find_conflicts(const std::string& name,
                            const pkgutil::pkginfo_t& info)
 {
   require_open();
+  lock->verify();
   std::set<std::string> files;
 
   /*
@@ -905,7 +938,7 @@ pkgutil::pkg_install(const std::string& filename,
                      bool upgrade)
     const
 {
-  require_open();
+  require_write();
   struct archive*      archive;
   struct archive_entry* entry;
   unsigned int         i;
@@ -1084,7 +1117,7 @@ void
 pkgutil::ldconfig()
     const
 {
-  require_open();
+  require_write();
   const std::string config = root + LDCONFIG_CONF;
   struct stat status;
   if (lstat(config.c_str(), &status) == -1)

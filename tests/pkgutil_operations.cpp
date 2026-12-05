@@ -119,9 +119,9 @@ void normal_removal()
   f.write("shared");
   f.write("kept");
   f.link("missing-target", "dangling");
-  db_lock lock(f.root);
+
   pkgutil util("removal-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   const auto a = manifest({"shared-dir/", "empty-after/", "empty-after/owned",
                            "shared", "kept", "dangling", "missing"});
   const auto b = manifest({"shared"});
@@ -137,7 +137,7 @@ void normal_removal()
           "owned directory or dangling link remains");
   util.db_rm_pkg("a"); // Repeated removal remains harmless.
   util.db_commit();
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   require(!util.db_find_pkg("a") && util.getPackages().at("b").files == b.files,
           "removal not persisted correctly");
   util.db_rm_files({"shared"}, {"shared"});
@@ -153,9 +153,9 @@ void failed_removal(bool remove_package)
   f.link("loop", "loop");
   f.write("z-first");
   f.write("kept");
-  db_lock lock(f.root);
+
   pkgutil util("removal-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   const auto info = manifest({"loop/child", "z-first", "kept"});
   util.db_add_pkg("a", info);
   util.db_commit();
@@ -167,7 +167,7 @@ void failed_removal(bool remove_package)
   require(!f.exists("z-first"), "fixture did not reach partial deletion");
   require(f.exists("kept") && util.getPackages().at("a").files == info.files,
           "ownership changed on failed removal");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   require(util.getPackages().at("a").files == info.files, "disk manifest changed");
   require(unlink(f.pathname("loop").c_str()) == 0, "remove loop failed");
   remove(); // Missing paths after repair must not prevent retry.
@@ -182,9 +182,9 @@ void permission_failure_unprivileged()
   fixture f;
   f.make_dir("locked");
   f.write("locked/file");
-  db_lock lock(f.root);
+
   pkgutil util("removal-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   const auto info = manifest({"locked/file"});
   util.db_add_pkg("a", info);
   require(chmod(f.pathname("locked").c_str(), 0500) == 0, "chmod failed");
@@ -348,8 +348,8 @@ void normal_install()
           listing.find("\tsoft -> payload\n") != std::string::npos &&
           listing.find("\tpayload\n") != std::string::npos,
           "footprint lost regular file or link records");
-  db_lock lock(f.root);
-  util.db_open(f.root);
+
+  util.db_open(f.root, true);
   util.pkg_install(path, {"kept", "identical"}, {"skip"}, true);
   require(cwd() == before, "installation changed caller working directory");
   require(contents(f.pathname("payload")) == "new data", "payload differs");
@@ -370,7 +370,7 @@ void normal_install()
   installed.files.erase("skip");
   util.db_add_pkg(package.first, installed);
   util.db_commit();
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   require(util.getPackages().at("fixture").files == installed.files,
           "filtered installed manifest not persisted");
 }
@@ -411,8 +411,7 @@ void cross_package_symlinks()
                           "\tlib/ld-linux.so.2 -> /lib32/ld-linux.so.2\n"})
     require(footprint.str().find(row) != std::string::npos, "symlink footprint changed");
 
-  db_lock lock(f.root);
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   const auto install = [&](const std::string& archive,
                            const std::pair<std::string, pkgutil::pkginfo_t>& package) {
     require(util.db_find_conflicts(package.first, package.second).empty(),
@@ -420,7 +419,7 @@ void cross_package_symlinks()
     util.pkg_install(archive, {}, {}, false);
     util.db_add_pkg(package.first, package.second);
     util.db_commit();
-    util.db_open(f.root);
+    util.db_open(f.root, true);
   };
   const auto verify_link = [&](const std::string& path, const std::string& target) {
     char buffer[PATH_MAX];
@@ -437,7 +436,7 @@ void cross_package_symlinks()
   require(contents(f.pathname("etc/localtime")) == "timezone", "relative link does not resolve");
   util.db_rm_pkg("targets");
   util.db_commit();
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   require(!f.exists("usr/share/zoneinfo/UTC") && util.db_find_pkg("links"),
           "removing target changed link ownership");
   verify_link("etc/localtime", "../usr/share/zoneinfo/UTC");
@@ -445,7 +444,7 @@ void cross_package_symlinks()
   install(targets, target_pkg);
   util.db_rm_pkg("links");
   util.db_commit();
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   require(!f.exists("etc/localtime") && !f.exists("lib/ld-linux.so.2"),
           "link removal left a symlink behind");
   require(contents(f.pathname("usr/share/zoneinfo/UTC")) == "timezone" &&
@@ -471,8 +470,8 @@ void truncated_archive(const std::string& operation)
     rejects([&] { util.pkg_footprint(path); }, "partial archive footprint accepted");
   else
   {
-    db_lock lock(f.root);
-    util.db_open(f.root);
+
+    util.db_open(f.root, true);
     rejects([&] { util.pkg_install(path, {}, {}, false); }, "truncated archive installation accepted");
     require(cwd() == before, "failed installation changed caller working directory");
   }
@@ -489,9 +488,9 @@ void extraction_failure(bool upgrade)
   f.files.push_back(f.pathname("later"));
   const auto path = make_archive(f, {{"blocked", "replacement", "", ""},
                                       {"later", "later data", "", ""}});
-  db_lock lock(f.root);
+
   pkgutil util("archive-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   rejects([&] { util.pkg_install(path, {}, {}, upgrade); }, "extraction error was swallowed");
   require(cwd() == before, "failed extraction changed caller working directory");
   require(f.exists("blocked/unowned"), "extraction deleted unrelated file");
@@ -505,9 +504,9 @@ void invalid_paths()
   fixture f, outside;
   outside.write("sentinel", "untouched");
   const std::string escape = "../" + outside.root.substr(5) + "/sentinel";
-  db_lock lock(f.root);
+
   pkgutil util("path-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   for (const auto& path : {escape, outside.pathname("sentinel"),
                           std::string("a/../b"), std::string("./b"),
                           std::string("a//b"), std::string("a\nb")})
@@ -522,8 +521,8 @@ void invalid_paths()
   fixture corrupt;
   corrupt.write(pkgutil::PKG_DB, "invalid\n1\n" + escape + "\n\n");
   util.db_add_pkg("valid", manifest({"sentinel"}));
-  rejects([&] { util.db_open(corrupt.root); }, "invalid database accepted");
-  rejects([&] { util.db_open(""); }, "empty root accepted");
+  rejects([&] { util.db_open(corrupt.root, true); }, "invalid database accepted");
+  rejects([&] { util.db_open("", true); }, "empty root accepted");
   require(util.db_find_pkg("valid") && !util.db_find_pkg("invalid"),
           "invalid database replaced snapshot");
   require(contents(outside.pathname("sentinel")) == "untouched", "outside file changed");
@@ -534,11 +533,11 @@ void relative_root()
   fixture f, outside;
   f.write("owned");
   outside.write("owned", "untouched");
-  db_lock lock(f.root);
+
   pkgutil util("path-test");
   const auto before = cwd();
   require(chdir("/tmp") == 0, "chdir failed");
-  try { util.db_open(f.root.substr(5)); }
+  try { util.db_open(f.root.substr(5), true); }
   catch (...) { chdir(before.c_str()); throw; }
   require(chdir(before.c_str()) == 0, "restore directory failed");
   util.db_add_pkg("a", manifest({"owned"}));
@@ -553,9 +552,9 @@ void removal_boundary()
   fixture f, outside;
   outside.write("sentinel", "untouched");
   f.link(outside.root, "alias");
-  db_lock lock(f.root);
+
   pkgutil util("path-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   const auto info = manifest({"alias/sentinel"});
   util.db_add_pkg("a", info);
   rejects([&] { util.db_rm_pkg("a"); }, "symlink-parent removal accepted");
@@ -647,8 +646,8 @@ void archive_boundary(const std::string& scenario)
   }
   if (scenario == "hardlink-existing")
     rejects([&] { util.pkg_footprint(path); }, "missing footprint hardlink accepted");
-  db_lock lock(f.root);
-  util.db_open(f.root);
+
+  util.db_open(f.root, true);
   const auto before = cwd();
   rejects([&] { util.pkg_install(path, keep, skip, false); }, "unsafe archive installed");
   require(cwd() == before, "failed extraction changed working directory");
@@ -683,9 +682,9 @@ void archive_replacement()
       {"tree/", "", "", ""},
       {"tree/file", "payload", "", ""}, {"tree/hard", "", "tree/file", ""},
       {"tree/soft", "", "", outside.pathname("sentinel")}});
-  db_lock lock(f.root);
+
   pkgutil util("path-test");
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   const auto package = util.pkg_open(path);
   require(package.second.files.count("tree/") == 1, "directory marker lost");
   util.pkg_install(path, {}, {}, false);
@@ -701,7 +700,7 @@ void archive_replacement()
           "absolute symlink object rejected");
   util.db_add_pkg(package.first, package.second);
   util.db_commit();
-  util.db_open(f.root);
+  util.db_open(f.root, true);
   util.db_rm_pkg(package.first);
   require(!f.exists("tree") && outside.exists("sentinel"), "normal removal failed after extraction");
 }

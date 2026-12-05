@@ -50,6 +50,7 @@ public:
   descriptor(const descriptor&) = delete;
   descriptor& operator=(const descriptor&) = delete;
   int get() const { return fd; }
+  int release() { const int value = fd; fd = -1; return value; }
   void reset(int value) { if (fd >= 0) close(fd); fd = value; }
 private:
   int fd;
