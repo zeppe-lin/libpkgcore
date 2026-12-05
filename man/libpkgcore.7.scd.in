@@ -45,7 +45,8 @@ Typical flow:
 . perform operations
 . pkgutil::db_commit()
 
-Failure to commit results in lost state.
+Uncommitted database changes are lost when the session ends.
+Filesystem changes already performed are not rolled back.
 
 # ERROR HANDLING
 
@@ -72,6 +73,8 @@ Deferring signals prevents one class of interruption, but does not
 protect against process crashes, *SIGKILL*, I/O failures, or power
 loss.
 Consumers must not present signal deferral as an atomicity guarantee.
+Database commit synchronizes the new file before rename, but not the
+containing directory; power-loss durability is not guaranteed.
 
 # THREAD SAFETY
 

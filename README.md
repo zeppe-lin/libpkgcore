@@ -108,6 +108,29 @@ Release:
 meson setup build -Dbuildtype=release -Db_ndebug=if-release
 ```
 
+API/ABI migration (8.0.0)
+-------------------------
+
+The package database format is unchanged. The C++ ABI is not:
+`libpkgcore.so.7` replaces `libpkgcore.so.6`. Rebuild consumers,
+including static ones, against the new headers and library.
+
+A `pkgutil` instance now owns its database lock. Replace a separate
+`db_lock` followed by `db_open(root)` with `db_open(root, exclusive)`.
+Pass `/` for the default root and `false` for read-only snapshots.
+Do not retain an open shared session while invoking a separate writer.
+Neither `pkgutil` nor `db_lock` is copyable. Archive-only operations
+still require no database session.
+
+Rejected-file staging uses Linux `renameat2(2)` with
+`RENAME_NOREPLACE`. It requires kernel and filesystem support for that
+operation. A cross-filesystem move or existing destination fails
+without overwriting data; earlier successful moves are not rolled back.
+Package operations do not provide transactional filesystem rollback.
+Database commit synchronizes the new file before rename, but does not
+synchronize the containing directory; power-loss durability is not
+promised.
+
 Sanitizers and tests
 --------------------
 

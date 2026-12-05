@@ -31,10 +31,11 @@ libpkgcore = library(
   dependencies: [libarchive_dep],
   install: true,
   version: meson.project_version(),
-  soversion: '6',
+  soversion: '7',
 )
 
 libpkgcore_dep = declare_dependency(
+  version: meson.project_version(),
   link_with: libpkgcore,
   include_directories: public_inc,
   dependencies: [libarchive_dep],
@@ -56,6 +57,6 @@ pkgconf.generate(
   name: 'libpkgcore',
   filebase: 'libpkgcore',
   description: 'Core package management library',
-  subdirs: 'libpkgcore',
+  extra_cflags: ['-D_FILE_OFFSET_BITS=64'],
   requires_private: ['libarchive'],
 )
