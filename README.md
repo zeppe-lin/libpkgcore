@@ -33,6 +33,8 @@ Build-time
     (enabled by default via the `manpages` option)
   * `pkg-config(1)`
   * `libarchive(3)` headers and library
+  * Linux userspace API headers (`linux-headers` on Alpine,
+    `linux-libc-dev` on Debian/Ubuntu) for non-overwriting rejected-file staging
 
 ---
 
