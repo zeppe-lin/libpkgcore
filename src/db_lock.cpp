@@ -67,7 +67,8 @@ db_lock::db_lock(const std::string& root, bool exclusive)
   if (flock(dirfd(dir),
         (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == -1)
   {
-    if (errno == EWOULDBLOCK)
+    const int error = errno;
+    if (error == EWOULDBLOCK)
     {
       closedir(dir);
       dir = nullptr;
@@ -82,7 +83,7 @@ db_lock::db_lock(const std::string& root, bool exclusive)
 
       throw std::runtime_error(
           std::string("could not lock directory ") + dirname + ": " +
-          strerror(errno));
+          strerror(error));
     }
   }
 }

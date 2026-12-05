@@ -13,6 +13,8 @@ class db_lock {
 public:
     db_lock(const std::string& root, bool exclusive = true);
     ~db_lock();
+    db_lock(const db_lock&) = delete;
+    db_lock& operator=(const db_lock&) = delete;
 };
 ```
 
@@ -27,7 +29,7 @@ scope.
 The lock is applied to the directory specified by:
 
 ```
-root + pkgutil::PKG_DIR
+root + "/" + pkgutil::PKG_DIR
 ```
 
 # SEMANTICS
@@ -37,6 +39,8 @@ root + pkgutil::PKG_DIR
 
 - exclusive = false:
 	shared lock, intended for read-only access
+
+Lock acquisition is non-blocking in either mode.
 
 # ERRORS
 
@@ -49,7 +53,8 @@ Throws *std::runtime\_error* if:
 
 The lock is held as long as the *db\_lock* object exists.
 
-Destroying the object releases the lock.
+Destroying the object releases the lock. The object cannot be copied
+or moved.
 
 # NOTES
 

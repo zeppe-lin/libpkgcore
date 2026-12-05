@@ -78,7 +78,17 @@ Consumers must not present signal deferral as an atomicity guarantee.
 
 The library is not thread-safe.
 
-External synchronization is required.
+Callers must serialize all access to a *pkgutil* instance and acquire
+an exclusive *db\_lock*(3) before opening a database for mutation.
+Hold that lock across filesystem changes, database commit, and the
+associated system integration operations. Read-only consumers may
+hold shared locks across their entire observation. Writers and readers
+must use the same database directory for locking.
+
+Locks are advisory and caller-managed. The library does not verify
+that the caller holds a lock, and it does not synchronize access to
+process-wide state such as the current working directory. Concurrent
+package operations in the same process are not supported.
 
 # SEE ALSO
 

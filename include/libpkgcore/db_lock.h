@@ -46,6 +46,10 @@ public:
    */
   ~db_lock();
 
+  // The directory stream and its lock have exactly one owner.
+  db_lock(const db_lock&) = delete;
+  db_lock& operator=(const db_lock&) = delete;
+
 private:
   /*!
    * \var dir
