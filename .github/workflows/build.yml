@@ -10,6 +10,7 @@ on:
       - "include/**"
       - "src/**"
       - "man/**"
+      - "tests/**"
       - ".github/**"
 
   pull_request:
@@ -72,3 +73,24 @@ jobs:
       - name: Install to staging
         run: |
           DESTDIR="$PWD/stage" meson install -C build
+
+      - name: Test optional feature combinations
+        if: matrix.env.name == 'glibc' && matrix.cfg.link_mode == 'shared'
+        run: |
+          for acl in false true; do
+            for xattr in false true; do
+              meson configure build -D extract_acl="$acl" -D extract_xattr="$xattr"
+              meson test -C build --print-errorlogs 'pkgcore-features'
+            done
+          done
+
+      - name: Test with sanitizers
+        if: matrix.env.name == 'glibc' && matrix.cfg.link_mode == 'shared'
+        run: |
+          meson setup build-sanitize \
+            --buildtype=debug \
+            --wrap-mode=nodownload \
+            -D b_sanitize=address,undefined \
+            -D extract_acl=true \
+            -D extract_xattr=true
+          meson test -C build-sanitize --print-errorlogs

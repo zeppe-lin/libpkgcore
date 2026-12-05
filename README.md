@@ -27,7 +27,7 @@ REQUIREMENTS
 Build-time
 ----------
   * C++11 compiler (GCC 4.8.1+, Clang 3.3+)
-  * Meson
+  * Meson 1.2.0 or later
   * Ninja
   * `scdoc(1)` to generate manual pages
     (enabled by default via the `manpages` option)
@@ -81,11 +81,12 @@ The build system supports controlling how external dependencies are
 linked.
 
 - `default_library` controls whether `libpkgcore` itself is built as a
-  static library, shared library, or both.
+  static or shared library.
 - `link_mode` controls whether dependencies are linked dynamically or
   statically.
 
-`link_mode=static` requires `default_library=static`.
+Use matching values for `default_library` and `link_mode`.
+Build static and shared libraries in separate build directories.
 
 Shared library builds cannot reliably link against non-PIC static
 dependencies.
@@ -104,6 +105,34 @@ Release:
 ```sh
 meson setup build -Dbuildtype=release -Db_ndebug=if-release
 ```
+
+Sanitizers and tests
+--------------------
+
+Use Meson's native sanitizer interface with a dedicated debug build:
+
+```sh
+meson setup build-sanitize --buildtype=debug \
+  -Db_sanitize=address,undefined
+meson test -C build-sanitize --print-errorlogs
+```
+
+Individual sanitizers can be selected with `-Db_sanitize=address`
+or `-Db_sanitize=undefined`. Tests are enabled by default and can be
+omitted using `-Dtests=disabled`.
+
+Distribution paths
+------------------
+
+Select the target filesystem layout explicitly when packaging:
+
+```sh
+meson setup build --prefix=/usr --sysconfdir=/etc \
+  --sharedstatedir=/var/lib --sbindir=/usr/sbin
+```
+
+Database and linker configuration paths are relative to the selected
+package root. The configured `ldconfig` executable is a host path.
 
 pkg-config
 ----------
@@ -131,7 +160,8 @@ Layout
 
 - `include/` - public headers
 - `src/` - library sources
-- `internal/` - internal headers
+- `man/` - manual page sources
+- `tests/` - regression tests
 
 ---
 

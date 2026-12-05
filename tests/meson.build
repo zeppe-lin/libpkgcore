@@ -22,4 +22,13 @@ if get_option('tests').allowed()
   test('pkgutil database and lock invariants', database_test,
     args: [install_paths['SHAREDSTATEDIR'].strip('/'),
            install_paths['SYSCONFDIR'].strip('/')])
+
+  features_test = executable(
+    'pkgcore-features-test',
+    'pkgcore_features.cpp',
+    dependencies: libpkgcore_dep,
+  )
+  test('pkgcore-features', features_test,
+    args: [get_option('extract_acl') ? 'true' : 'false',
+           get_option('extract_xattr') ? 'true' : 'false'])
 endif

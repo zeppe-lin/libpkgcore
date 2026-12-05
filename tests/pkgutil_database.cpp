@@ -120,6 +120,7 @@ int main(int argc, char** argv)
     db_lock writer(first.root, true);
     require(exclusive_blocked(first.root), "second writer acquired locked database");
     db_lock second_writer(second.root, true);
+    db_lock invalid_reader(invalid.root, false);
 
     pkgutil util("database-test");
     util.db_open(first.root);
