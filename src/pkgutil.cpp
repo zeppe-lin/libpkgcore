@@ -24,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <vector>
 
@@ -80,6 +81,100 @@
 #define DEFAULT_BYTES_PER_BLOCK (20 * 512)
 
 using __gnu_cxx::stdio_filebuf;
+
+namespace {
+
+using archive_reader = std::unique_ptr<struct archive, decltype(&archive_read_free)>;
+
+std::string archive_error(struct archive* reader)
+{
+  const char* message = archive_error_string(reader);
+  return message ? message : "unknown archive error";
+}
+
+archive_reader open_archive(const std::string& filename)
+{
+  archive_reader reader(archive_read_new(), archive_read_free);
+  if (!reader)
+    throw std::runtime_error("could not allocate archive reader");
+  INIT_ARCHIVE(reader.get());
+  if (archive_read_open_filename(reader.get(), filename.c_str(),
+                                 DEFAULT_BYTES_PER_BLOCK) != ARCHIVE_OK)
+    throw std::runtime_error("could not open " + filename + ": " +
+                             archive_error(reader.get()));
+  return reader;
+}
+
+bool next_entry(struct archive* reader, struct archive_entry** entry,
+                const std::string& filename)
+{
+  const int status = archive_read_next_header(reader, entry);
+  if (status == ARCHIVE_EOF)
+    return false;
+  if (status != ARCHIVE_OK)
+    throw std::runtime_error("could not read " + filename + ": " +
+                             archive_error(reader));
+  if (!archive_entry_pathname(*entry))
+    throw std::runtime_error("archive entry has no pathname: " + filename);
+  return true;
+}
+
+void skip_entry(struct archive* reader, const std::string& filename)
+{
+  if (archive_read_data_skip(reader) != ARCHIVE_OK)
+    throw std::runtime_error("could not read " + filename + ": " +
+                             archive_error(reader));
+}
+
+// libarchive's disk extractor uses the process working directory for
+// relative hardlink targets. Retain that behavior, but never extract
+// after a failed chdir and restore the caller's directory afterwards.
+class extraction_directory
+{
+public:
+  explicit extraction_directory(const std::string& root)
+    : previous(open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC))
+  {
+    if (previous == -1)
+      throw std::runtime_error("could not open current directory: " +
+                               std::string(strerror(errno)));
+    if (chdir(root.c_str()) == -1)
+    {
+      const int error = errno;
+      close(previous);
+      throw std::runtime_error("could not enter " + root + ": " +
+                               strerror(error));
+    }
+  }
+
+  extraction_directory(const extraction_directory&) = delete;
+  extraction_directory& operator=(const extraction_directory&) = delete;
+
+  ~extraction_directory()
+  {
+    if (previous != -1)
+    {
+      // Best effort during exception unwinding; do not hide the primary error.
+      fchdir(previous);
+      close(previous);
+    }
+  }
+
+  void restore()
+  {
+    if (fchdir(previous) == -1)
+      throw std::runtime_error("could not restore current directory: " +
+                               std::string(strerror(errno)));
+    close(previous);
+    previous = -1;
+  }
+
+private:
+  int previous;
+};
+
+} // namespace
+
 
 /*!
  * \name Static Member Initialization
@@ -709,8 +804,8 @@ pkgutil::db_find_conflicts(const std::string& name,
  *     using `archive_read_data_skip()`.
  * 5.  Error Checking:
  *     Checks if any entries were read from the archive.  If no
- *     entries are found (i.e., empty archive) or if `archive_errno()`
- *     indicates an error after reading, it throws a
+ *     entries are found (i.e., empty archive) or if the reader terminates
+ *     with a status other than ARCHIVE_EOF, it throws a
  *     `std::runtime_error`.
  * 6.  Cleanup:
  *     Frees the libarchive read object using `archive_read_free()`.
@@ -762,19 +857,11 @@ pkgutil::pkg_open(const std::string& filename)
   result.first = name;
   result.second.version = version;
 
-  archive = archive_read_new(); // Allocate archive object
-  INIT_ARCHIVE(archive);        // Initialize archive for reading
-
-  // Open archive file with libarchive
-  if (archive_read_open_filename(archive, filename.c_str(),
-        DEFAULT_BYTES_PER_BLOCK) != ARCHIVE_OK)
-  {
-    throw std::runtime_error(std::string("could not open ") +
-        filename + ": " + archive_error_string(archive));
-  }
+  auto reader = open_archive(filename);
+  archive = reader.get();
 
   // Iterate through archive entries (headers)
-  for (i = 0; archive_read_next_header(archive, &entry) == ARCHIVE_OK;
+  for (i = 0; next_entry(archive, &entry, filename);
       ++i)
   {
     // Add file path to files set
@@ -785,128 +872,24 @@ pkgutil::pkg_open(const std::string& filename)
     mode_t mode = archive_entry_mode(entry);
 
     // Skip data reading for regular files
-    if (S_ISREG(mode) &&
-        archive_read_data_skip(archive) != ARCHIVE_OK)
-    {
-      throw std::runtime_error(std::string("could not read ") +
-          filename + ": " + archive_error_string(archive));
-    }
+    if (S_ISREG(mode))
+      skip_entry(archive, filename);
   }
 
-  // Check if any entries were processed.  If not, it might be an
-  // empty archive
   if (i == 0)
-  {
-    if (archive_errno(archive) == 0)
-    {
-      // Empty archive
-      throw std::runtime_error("empty package");
-    }
-    else
-    {
-      // Other read error
-      throw std::runtime_error(std::string("could not read ") +
-                               filename);
-    }
-  }
-
-  // Free archive object
-  archive_read_free(archive);
+    throw std::runtime_error("empty package");
 
   // Return package name and info
   return result;
 }
 
 /*!
- * \brief Installs a package from a package file.
- * \param filename         Path to the package file.
- * \param keep_list        Set of files to keep if conflicts arise.
- * \param non_install_list Set of files to skip during installation.
- * \param upgrade          Boolean indicating if this is an upgrade
- *                         operation.
- * \throws std::runtime_error If package installation fails due to
- *                            archive errors, file extraction
- *                            problems, or other installation issues.
- *
- * \details
- * This method installs a package from a provided package archive
- * file.  It performs the following steps:
- *
- * 1.  Libarchive Initialization:
- *     Initializes a libarchive read object using `INIT_ARCHIVE`.
- * 2.  Archive Opening:
- *     Opens the package file for reading using
- *     `archive_read_open_filename()`.
- * 3.  Directory Change:
- *     Changes the current working directory to the root directory
- *     specified for package operations.
- * 4.  Absolute Root Path:
- *     Gets the absolute path of the root directory using `getcwd()`.
- * 5.  Archive Extraction Loop:
- *     Iterates through each entry in the archive using
- *     `archive_read_next_header()`.  For each entry:
- *     a.  Filename Extraction:
- *         Gets the pathname of the archive entry.
- *     b.  Rejected Directory Path Construction:
- *         Constructs the full path to the "rejected" directory where
- *         files are moved if they conflict or are kept.
- *     c.  Original and Real Filename Construction:
- *         Constructs the original target filename (within the root
- *         directory) and initializes the `real_filename` to this
- *         original name.
- *     d.  Non-Install List Check:
- *         Checks if the current archive entry's filename is present
- *         in the `non_install_list`.  If it is, the file is ignored
- *         (not installed), a message is printed, and the process
- *         continues to the next entry.
- *     e.  Rejection Check:
- *         Checks if a file with the same name already exists at the
- *         `real_filename` location AND if the current archive entry's
- *         filename is present in the `keep_list`.  If both conditions
- *         are true, it means a conflict is detected, and the existing
- *         file should be "rejected" (kept, not overwritten).  In this
- *         case, `real_filename` is updated to point to a new location
- *         within the "rejected" directory.
- *     f.  Pathname Update:
- *         Updates the archive entry's pathname to the `real_filename`
- *         using `archive_entry_set_pathname()`.  This ensures that
- *         libarchive extracts the file to the correct (potentially
- *         rejected) location.
- *     g.  Extraction Flags:
- *         Sets extraction flags for `archive_read_extract()` to
- *         control extraction behavior (owner, permissions, time,
- *         unlink, ACLs, XATTRs, if enabled at compile time).
- *     h.  File Extraction:
- *         Extracts the file using `archive_read_extract()`.
- *         If extraction fails, an error message is printed.  If it's
- *         not an upgrade, a `std::runtime_error` is thrown to abort
- *         installation on extraction failure.  For upgrades,
- *         installation continues despite individual file extraction
- *         failures.
- *     i.  Rejected File Handling:
- *         After extraction, if the `real_filename` is different from
- *         the `original_filename` (meaning the file was rejected), it
- *         checks if the existing rejected file should be removed.
- *         It compares permissions and file content (or emptiness) to
- *         decide whether to remove the rejected file.  If removal is
- *         deemed appropriate, `file_remove()` is used to remove the
- *         rejected file.  Otherwise, a message is printed indicating
- *         that the rejected file is kept.
- * 6.  Post-Extraction Check:
- *     After processing all archive entries, checks if any entries
- *     were actually processed.  If not, and there was no archive
- *     error, it throws a `std::runtime_error` indicating an empty
- *     package.  If there was an archive error, it throws an error
- *     indicating the file could not be read.
- * 7.  Cleanup:
- *     Frees the libarchive read object using `archive_read_free()`.
- *
- * This installation process handles file conflicts, file rejection
- * (keeping existing files), and optional file skipping based on
- * lists.  It uses libarchive for robust archive handling and
- * extracts files with preservation of metadata (permissions,
- * ownership, etc.).
-*/
+ * \brief Extracts a package under the opened root.
+ * \details Skipped entries are consumed, kept paths are extracted into the
+ * rejected tree, and archive errors are propagated. Upgrades attempt remaining
+ * entries after extraction errors but still report failure. Extraction is not
+ * transactional. The caller must serialize access to the working directory.
+ */
 void
 pkgutil::pkg_install(const std::string& filename,
                      const std::set<std::string>& keep_list,
@@ -921,25 +904,19 @@ pkgutil::pkg_install(const std::string& filename,
   char                 buf[PATH_MAX];
   std::string          absroot;
 
-  archive = archive_read_new(); // Allocate archive object
-  INIT_ARCHIVE(archive);        // Initialize archive for reading
-
-  // Open archive file with libarchive
-  if (archive_read_open_filename(archive, filename.c_str(),
-        DEFAULT_BYTES_PER_BLOCK) != ARCHIVE_OK)
-  {
-    throw std::runtime_error(std::string("could not open ") +
-        filename + ": " + archive_error_string(archive));
-  }
-
-  // Change directory to root for extraction
-  chdir(root.c_str());
-
-  // Get absolute root path
-  absroot = getcwd(buf, sizeof(buf));
+  auto opened = open_archive(filename);
+  // Resolve relative hardlink targets from the selected root, as before.
+  extraction_directory directory(root);
+  auto reader = std::move(opened);
+  archive = reader.get();
+  if (!getcwd(buf, sizeof(buf)))
+    throw std::runtime_error("could not determine extraction root: " +
+                             std::string(strerror(errno)));
+  absroot = buf;
+  std::string first_error;
 
   // Iterate through archive entries for extraction
-  for (i = 0; archive_read_next_header(archive, &entry) == ARCHIVE_OK;
+  for (i = 0; next_entry(archive, &entry, filename);
       ++i)
   {
     // Get entry path
@@ -963,18 +940,9 @@ pkgutil::pkg_install(const std::string& filename,
     if (non_install_list.find(archive_filename)
         != non_install_list.end())
     {
-      mode_t mode;
-
       std::cout << utilname << ": ignoring " << archive_filename
                 << std::endl;
-
-      mode = archive_entry_mode(entry);
-
-      if (S_ISREG(mode))
-      {
-        // Skip data for regular files
-        archive_read_data_skip(archive);
-      }
+      skip_entry(archive, filename);
 
       // Skip to next archive entry
       continue;
@@ -1015,21 +983,15 @@ pkgutil::pkg_install(const std::string& filename,
 
     if (archive_read_extract(archive, entry, flags) != ARCHIVE_OK)
     {
-      /* If a file fails to install we just print an error message
-       * and continue trying to install the rest of the package,
-       * unless this is not an upgrade - then we abort. */
-      const char* msg = archive_error_string(archive);
-      std::cerr << utilname << ": could not install " +
-        archive_filename << ": " << msg << std::endl;
-
+      const std::string message = "extract error: " + archive_filename +
+                                  ": " + archive_error(archive);
       if (!upgrade)
-      {
-        // Abort installation if not upgrade
-        throw std::runtime_error(std::string("extract error: ") +
-            archive_filename + ": " + msg);
-      }
+        throw std::runtime_error(message);
 
-      // Continue to next archive entry in upgrade case
+      // Retain best-effort upgrade extraction, but report overall failure.
+      std::cerr << utilname << ": " << message << std::endl;
+      if (first_error.empty())
+        first_error = message;
       continue;
     }
 
@@ -1071,24 +1033,16 @@ pkgutil::pkg_install(const std::string& filename,
     }
   }
 
-  // Post-extraction checks (empty package, archive errors)
   if (i == 0)
-  {
-    if (archive_errno(archive) == 0)
-    {
-      // No entries in archive
-      throw std::runtime_error("empty package");
-    }
-    else
-    {
-      // Archive read error
-      throw std::runtime_error(std::string("could not read ") +
-                               filename);
-    }
-  }
+    throw std::runtime_error("empty package");
 
-  // Free archive object
-  archive_read_free(archive);
+  // Free the archive/disk writer while still in the extraction root.
+  const int close_status = archive_read_free(reader.release());
+  directory.restore();
+  if (!first_error.empty())
+    throw std::runtime_error(first_error);
+  if (close_status != ARCHIVE_OK)
+    throw std::runtime_error("could not finalize extraction of " + filename);
 }
 
 /*!
@@ -1205,19 +1159,11 @@ pkgutil::pkg_footprint(const std::string& filename)
    * We need to store modes for regular files for hardlink handling
    * in the second pass.
    */
-  archive = archive_read_new(); // Allocate archive object
-  INIT_ARCHIVE(archive);        // Initialize archive for reading
-
-  // Open archive file with libarchive
-  if (archive_read_open_filename(archive, filename.c_str(),
-        DEFAULT_BYTES_PER_BLOCK) != ARCHIVE_OK)
-  {
-    throw std::runtime_error(std::string("could not open ") +
-        filename + ": " + archive_error_string(archive));
-  }
+  auto reader = open_archive(filename);
+  archive = reader.get();
 
   // Iterate through archive entries (headers) - Pass 1
-  for (i = 0; archive_read_next_header(archive, &entry) == ARCHIVE_OK;
+  for (i = 0; next_entry(archive, &entry, filename);
       ++i)
   {
     struct file file; // File info struct for current entry
@@ -1251,31 +1197,14 @@ pkgutil::pkg_footprint(const std::string& filename)
     files.push_back(file);
 
     // Skip data for regular files
-    if (S_ISREG(file.mode) && archive_read_data_skip(archive))
-    {
-      throw std::runtime_error(std::string("could not read ") +
-          filename + ": " + archive_error_string(archive));
-    }
+    if (S_ISREG(file.mode))
+      skip_entry(archive, filename);
   }
 
-  // Error check after pass 1
   if (i == 0)
-  {
-    if (archive_errno(archive) == 0)
-    {
-      // Empty archive
-      throw std::runtime_error("empty package");
-    }
-    else
-    {
-      // Read error
-      throw std::runtime_error(std::string("could not read ") +
-          filename);
-    }
-  }
+    throw std::runtime_error("empty package");
 
-  // Free archive object after pass 1
-  archive_read_free(archive);
+  reader.reset();
 
   // Sort files by path for consistent output
   std::sort(files.begin(), files.end());

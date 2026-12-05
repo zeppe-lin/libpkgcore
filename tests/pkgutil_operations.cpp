@@ -1,0 +1,393 @@
+#include <libpkgcore/db_lock.h>
+#include <libpkgcore/fs_utils.h>
+#include <libpkgcore/pkgutil.h>
+
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+#include <archive.h>
+#include <archive_entry.h>
+
+namespace {
+
+void require(bool condition, const char* message)
+{
+  if (!condition)
+    throw std::runtime_error(message);
+}
+
+template<class Operation>
+void rejects(Operation operation, const char* message)
+{
+  try { operation(); }
+  catch (const std::runtime_error&) { return; }
+  throw std::runtime_error(message);
+}
+
+// All paths, including failure fixtures, live in this disposable root.
+struct fixture
+{
+  std::string root;
+  std::vector<std::string> directories, files;
+
+  fixture()
+  {
+    char path[] = "/tmp/libpkgcore-removal-XXXXXX";
+    require(mkdtemp(path) != nullptr, "mkdtemp failed");
+    root = path;
+    try
+    {
+      const std::string directory(pkgutil::PKG_DIR);
+      for (std::size_t pos = 0;;)
+      {
+        pos = directory.find('/', pos);
+        make_dir(directory.substr(0, pos));
+        if (pos == std::string::npos) break;
+        ++pos;
+      }
+      write(pkgutil::PKG_DB, "");
+      files.push_back(pathname(std::string(pkgutil::PKG_DB) + ".backup"));
+      files.push_back(pathname(std::string(pkgutil::PKG_DB) + ".incomplete_transaction"));
+    }
+    catch (...) { cleanup(); throw; }
+  }
+
+  std::string pathname(const std::string& path) const { return root + "/" + path; }
+
+  void make_dir(const std::string& path)
+  {
+    const auto full = pathname(path);
+    require(mkdir(full.c_str(), 0700) == 0, "mkdir failed");
+    directories.push_back(full);
+  }
+
+  void write(const std::string& path, const std::string& content = "data")
+  {
+    const auto full = pathname(path);
+    files.push_back(full);
+    std::ofstream out(full);
+    out << content;
+    out.close();
+    require(static_cast<bool>(out), "fixture write failed");
+  }
+
+  void link(const std::string& target, const std::string& path)
+  {
+    const auto full = pathname(path);
+    require(symlink(target.c_str(), full.c_str()) == 0, "symlink failed");
+    files.push_back(full);
+  }
+
+  bool exists(const std::string& path) const { return file_exists(pathname(path)); }
+
+  void cleanup() const
+  {
+    for (const auto& dir : directories) chmod(dir.c_str(), 0700);
+    for (const auto& file : files) unlink(file.c_str());
+    for (auto i = directories.rbegin(); i != directories.rend(); ++i)
+      rmdir(i->c_str());
+    rmdir(root.c_str());
+  }
+  ~fixture() { cleanup(); }
+};
+
+pkgutil::pkginfo_t manifest(std::initializer_list<std::string> paths)
+{
+  return {"1", paths};
+}
+
+void normal_removal()
+{
+  fixture f;
+  f.make_dir("shared-dir");
+  f.make_dir("empty-after");
+  f.write("shared-dir/unowned");
+  f.write("empty-after/owned");
+  f.write("shared");
+  f.write("kept");
+  f.link("missing-target", "dangling");
+  db_lock lock(f.root);
+  pkgutil util("removal-test");
+  util.db_open(f.root);
+  const auto a = manifest({"shared-dir/", "empty-after/", "empty-after/owned",
+                           "shared", "kept", "dangling", "missing"});
+  const auto b = manifest({"shared"});
+  util.db_add_pkg("a", a);
+  util.db_add_pkg("b", b);
+  util.db_commit();
+  util.db_rm_pkg("a", {"kept"});
+  require(!util.db_find_pkg("a"), "removed package remains");
+  require(util.getPackages().at("b").files == b.files, "shared ownership lost");
+  require(f.exists("shared") && f.exists("kept") && f.exists("shared-dir/unowned"),
+          "shared, kept or unowned content deleted");
+  require(!f.exists("empty-after") && !f.exists("dangling"),
+          "owned directory or dangling link remains");
+  util.db_rm_pkg("a"); // Repeated removal remains harmless.
+  util.db_commit();
+  util.db_open(f.root);
+  require(!util.db_find_pkg("a") && util.getPackages().at("b").files == b.files,
+          "removal not persisted correctly");
+  util.db_rm_files({"shared"}, {"shared"});
+  require(f.exists("shared") && util.getPackages().at("b").files.empty(),
+          "kept conflict must relinquish ownership without deleting content");
+}
+
+// An inspection failure must not masquerade as an absent path. Earlier
+// successful deletions are not rolled back, but the old manifest survives.
+void failed_removal(bool remove_package)
+{
+  fixture f;
+  f.link("loop", "loop");
+  f.write("z-first");
+  f.write("kept");
+  db_lock lock(f.root);
+  pkgutil util("removal-test");
+  util.db_open(f.root);
+  const auto info = manifest({"loop/child", "z-first", "kept"});
+  util.db_add_pkg("a", info);
+  util.db_commit();
+  const auto remove = [&] {
+    if (remove_package) util.db_rm_pkg("a", {"kept"});
+    else util.db_rm_files(info.files, {"kept"});
+  };
+  rejects(remove, "inspection error was swallowed");
+  require(!f.exists("z-first"), "fixture did not reach partial deletion");
+  require(f.exists("kept") && util.getPackages().at("a").files == info.files,
+          "ownership changed on failed removal");
+  util.db_open(f.root);
+  require(util.getPackages().at("a").files == info.files, "disk manifest changed");
+  require(unlink(f.pathname("loop").c_str()) == 0, "remove loop failed");
+  remove(); // Missing paths after repair must not prevent retry.
+  require(f.exists("kept"), "retry deleted kept file");
+  if (remove_package) require(!util.db_find_pkg("a"), "retry retained package");
+  else require(util.getPackages().at("a").files.empty(), "retry retained ownership");
+}
+
+void permission_failure()
+{
+  if (geteuid() == 0)
+  {
+    std::cout << "SKIP: permission failure requires unprivileged execution\n";
+    std::exit(77);
+  }
+  fixture f;
+  f.make_dir("locked");
+  f.write("locked/file");
+  db_lock lock(f.root);
+  pkgutil util("removal-test");
+  util.db_open(f.root);
+  const auto info = manifest({"locked/file"});
+  util.db_add_pkg("a", info);
+  require(chmod(f.pathname("locked").c_str(), 0500) == 0, "chmod failed");
+  rejects([&] { util.db_rm_pkg("a"); }, "unlink failure was swallowed");
+  require(f.exists("locked/file") && util.getPackages().at("a").files == info.files,
+          "failed unlink lost ownership");
+}
+
+void unopened()
+{
+  pkgutil util("unopened-test");
+  const auto info = manifest({"unused"});
+  rejects([&] { util.db_add_pkg("a", info); }, "unopened add accepted");
+  rejects([&] { util.db_rm_pkg("a"); }, "unopened remove accepted");
+  rejects([&] { util.db_rm_files({}, {}); }, "unopened file removal accepted");
+  rejects([&] { util.db_find_conflicts("a", info); }, "unopened conflict check accepted");
+  rejects([&] { util.db_commit(); }, "unopened commit accepted");
+  rejects([&] { util.ldconfig(); }, "unopened ldconfig accepted");
+  rejects([&] { util.pkg_install("unused", {}, {}, false); }, "unopened install accepted");
+}
+
+// A small real tar fixture: no external tar tool or privileged device nodes.
+struct tar_entry
+{
+  std::string path, data, hardlink, symlink;
+};
+
+std::string make_archive(fixture& f, const std::vector<tar_entry>& entries)
+{
+  const std::string path = f.pathname("fixture#1.pkg.tar");
+  f.files.push_back(path);
+  std::unique_ptr<archive, decltype(&archive_write_free)> writer(
+      archive_write_new(), archive_write_free);
+  require(writer != nullptr, "allocate archive writer failed");
+  require(archive_write_set_format_ustar(writer.get()) == ARCHIVE_OK,
+          "configure archive format failed");
+  require(archive_write_set_bytes_per_block(writer.get(), 512) == ARCHIVE_OK,
+          "configure tar block size failed");
+  require(archive_write_open_filename(writer.get(), path.c_str()) == ARCHIVE_OK,
+          "open archive fixture failed");
+  for (const auto& value : entries)
+  {
+    std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(
+        archive_entry_new(), archive_entry_free);
+    require(entry != nullptr, "allocate archive entry failed");
+    archive_entry_set_pathname(entry.get(), value.path.c_str());
+    archive_entry_set_uid(entry.get(), getuid());
+    archive_entry_set_gid(entry.get(), getgid());
+    archive_entry_set_perm(entry.get(), 0644);
+    archive_entry_set_filetype(entry.get(), value.symlink.empty() ? AE_IFREG : AE_IFLNK);
+    archive_entry_set_size(entry.get(), value.data.size());
+    if (!value.hardlink.empty())
+      archive_entry_set_hardlink(entry.get(), value.hardlink.c_str());
+    if (!value.symlink.empty())
+      archive_entry_set_symlink(entry.get(), value.symlink.c_str());
+    require(archive_write_header(writer.get(), entry.get()) == ARCHIVE_OK,
+            "write tar header failed");
+    if (!value.data.empty())
+      require(archive_write_data(writer.get(), value.data.data(), value.data.size()) ==
+              static_cast<la_ssize_t>(value.data.size()), "write tar payload failed");
+  }
+  require(archive_write_close(writer.get()) == ARCHIVE_OK, "close archive failed");
+  return path;
+}
+
+std::string cwd()
+{
+  char path[PATH_MAX];
+  require(getcwd(path, sizeof(path)) != nullptr, "getcwd failed");
+  return path;
+}
+
+std::string contents(const std::string& path)
+{
+  std::ifstream in(path);
+  require(static_cast<bool>(in), "could not open extracted file");
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void normal_install()
+{
+  fixture f;
+  const auto before = cwd();
+  f.write("kept", "old configuration");
+  f.make_dir(pkgutil::PKG_REJECTED);
+  const auto rejected = std::string(pkgutil::PKG_REJECTED) + "/kept";
+  for (const auto& path : {std::string("payload"), std::string("hard"),
+                          std::string("soft"), std::string("skip"), rejected})
+    f.files.push_back(f.pathname(path));
+  const auto path = make_archive(f, {{"payload", "new data", "", ""},
+                                      {"hard", "", "payload", ""},
+                                      {"soft", "", "", "payload"},
+                                      {"kept", "new configuration", "", ""},
+                                      {"skip", "not installed", "", ""}});
+  pkgutil util("archive-test");
+  const auto package = util.pkg_open(path); // Archive-only operations need no root.
+  require(package.first == "fixture" && package.second.version == "1", "package identity changed");
+  require(package.second.files == manifest({"payload", "hard", "soft", "kept", "skip"}).files,
+          "archive manifest differs");
+  std::ostringstream footprint;
+  auto* previous = std::cout.rdbuf(footprint.rdbuf());
+  try { util.pkg_footprint(path); }
+  catch (...) { std::cout.rdbuf(previous); throw; }
+  std::cout.rdbuf(previous);
+  const auto listing = footprint.str();
+  require(listing.find("\thard\n") != std::string::npos &&
+          listing.find("\tsoft -> payload\n") != std::string::npos &&
+          listing.find("\tpayload\n") != std::string::npos,
+          "footprint lost regular file or link records");
+  db_lock lock(f.root);
+  util.db_open(f.root);
+  util.pkg_install(path, {"kept"}, {"skip"}, true);
+  require(cwd() == before, "installation changed caller working directory");
+  require(contents(f.pathname("payload")) == "new data", "payload differs");
+  require(contents(f.pathname("kept")) == "old configuration", "kept file overwritten");
+  require(contents(f.pathname(rejected)) == "new configuration", "rejected file differs");
+  require(!f.exists("skip"), "filtered file installed");
+  struct stat original, hard, soft;
+  require(stat(f.pathname("payload").c_str(), &original) == 0 &&
+          stat(f.pathname("hard").c_str(), &hard) == 0 &&
+          original.st_dev == hard.st_dev && original.st_ino == hard.st_ino,
+          "hardlink identity lost");
+  require(lstat(f.pathname("soft").c_str(), &soft) == 0 && S_ISLNK(soft.st_mode),
+          "symlink identity lost");
+  auto installed = package.second;
+  installed.files.erase("skip");
+  util.db_add_pkg(package.first, installed);
+  util.db_commit();
+  util.db_open(f.root);
+  require(util.getPackages().at("fixture").files == installed.files,
+          "filtered installed manifest not persisted");
+}
+
+void truncated_archive(const std::string& operation)
+{
+  fixture f;
+  const auto before = cwd();
+  f.files.push_back(f.pathname("first"));
+  f.files.push_back(f.pathname("second"));
+  const auto path = make_archive(f, {{"first", "complete", "", ""},
+                                      {"second", "tail", "", ""}});
+  // First header + padded payload are intact; second header is incomplete.
+  require(truncate(path.c_str(), 1024 + 100) == 0, "truncate archive failed");
+  pkgutil util("archive-test");
+  if (operation == "open")
+    rejects([&] { util.pkg_open(path); }, "partial archive manifest accepted");
+  else if (operation == "footprint")
+    rejects([&] { util.pkg_footprint(path); }, "partial archive footprint accepted");
+  else
+  {
+    db_lock lock(f.root);
+    util.db_open(f.root);
+    rejects([&] { util.pkg_install(path, {}, {}, false); }, "truncated archive installation accepted");
+    require(cwd() == before, "failed installation changed caller working directory");
+  }
+}
+
+void extraction_failure(bool upgrade)
+{
+  fixture f;
+  const auto before = cwd();
+  // A regular archive entry cannot replace a nonempty directory. This is
+  // deterministic for both root and unprivileged users.
+  f.make_dir("blocked");
+  f.write("blocked/unowned");
+  f.files.push_back(f.pathname("later"));
+  const auto path = make_archive(f, {{"blocked", "replacement", "", ""},
+                                      {"later", "later data", "", ""}});
+  db_lock lock(f.root);
+  pkgutil util("archive-test");
+  util.db_open(f.root);
+  rejects([&] { util.pkg_install(path, {}, {}, upgrade); }, "extraction error was swallowed");
+  require(cwd() == before, "failed extraction changed caller working directory");
+  require(f.exists("blocked/unowned"), "extraction deleted unrelated file");
+  require(f.exists("later") == upgrade, "upgrade continuation policy changed");
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+  try
+  {
+    require(argc == 2, "expected test case");
+    const std::string test(argv[1]);
+    if (test == "normal") normal_removal();
+    else if (test == "package-failure") failed_removal(true);
+    else if (test == "files-failure") failed_removal(false);
+    else if (test == "permission") permission_failure();
+    else if (test == "unopened") unopened();
+    else if (test == "install") normal_install();
+    else if (test == "truncated-open") truncated_archive("open");
+    else if (test == "truncated-footprint") truncated_archive("footprint");
+    else if (test == "truncated-install") truncated_archive("install");
+    else if (test == "install-failure") extraction_failure(false);
+    else if (test == "upgrade-failure") extraction_failure(true);
+    else throw std::runtime_error("unknown test case");
+  }
+  catch (const std::exception& error)
+  {
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
+}

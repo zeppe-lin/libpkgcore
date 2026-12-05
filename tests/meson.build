@@ -23,13 +23,18 @@ if get_option('tests').allowed()
     args: [install_paths['SHAREDSTATEDIR'].strip('/'),
            install_paths['SYSCONFDIR'].strip('/')])
 
-  removal_test = executable(
-    'pkgutil-removal-test',
-    'pkgutil_removal.cpp',
+  operations_test = executable(
+    'pkgutil-operations-test',
+    'pkgutil_operations.cpp',
     dependencies: libpkgcore_dep,
   )
   foreach scenario : ['normal', 'package-failure', 'files-failure', 'permission', 'unopened']
-    test('pkgutil removal: ' + scenario, removal_test, args: [scenario])
+    test('pkgutil removal: ' + scenario, operations_test, args: [scenario])
+  endforeach
+
+  foreach scenario : ['install', 'truncated-open', 'truncated-footprint',
+                      'truncated-install', 'install-failure', 'upgrade-failure']
+    test('pkgutil archive: ' + scenario, operations_test, args: [scenario])
   endforeach
 
   features_test = executable(
