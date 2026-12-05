@@ -37,6 +37,8 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/file.h>
+#include <sys/syscall.h>
+#include <linux/fs.h>
 #include <sys/param.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -654,6 +656,72 @@ pkgutil::db_rm_files(std::set<std::string> files,
   for (auto& package : packages)
     for (const auto& file : files)
       package.second.files.erase(file);
+}
+
+void
+pkgutil::stage_rejected_files(const files_t& files) const
+{
+  require_write();
+  const std::string rejected(PKG_REJECTED);
+
+  // Validate all requested names before the first filesystem mutation.
+  for (const auto& file : files)
+  {
+    package_path::components(file);
+    if (file.back() == '/' || file == rejected ||
+        file.compare(0, rejected.size() + 1, rejected + "/") == 0)
+      throw std::runtime_error("invalid rejected-file source: " + file);
+  }
+
+  for (const auto& file : files)
+  {
+    const auto source = package_path::components(file);
+    package_path::descriptor from(openat(lock->root_fd, ".", package_path::directory_flags));
+    if (from.get() < 0)
+      package_path::fail("could not open root", root, errno);
+    if (!package_path::open_parent(from, source, file))
+      continue;
+
+    struct stat status;
+    if (fstatat(from.get(), source.back().c_str(), &status, AT_SYMLINK_NOFOLLOW) < 0)
+    {
+      const int error = errno;
+      if (error == ENOENT) continue;
+      package_path::fail("could not inspect rejected-file source", file, error);
+    }
+    if (S_ISDIR(status.st_mode))
+      throw std::runtime_error("cannot stage directory: " + file);
+
+    const std::string destination = rejected + "/" + file;
+    const auto target = package_path::components(destination);
+    package_path::descriptor to(openat(lock->root_fd, ".", package_path::directory_flags));
+    if (to.get() < 0)
+      package_path::fail("could not open root", root, errno);
+    for (std::size_t i = 0; i + 1 < target.size(); ++i)
+    {
+      int next = openat(to.get(), target[i].c_str(),
+                       package_path::directory_flags | O_NOFOLLOW);
+      if (next < 0 && errno == ENOENT)
+      {
+        if (mkdirat(to.get(), target[i].c_str(), 0755) < 0 && errno != EEXIST)
+          package_path::fail("could not create rejected directory", destination, errno);
+        next = openat(to.get(), target[i].c_str(),
+                      package_path::directory_flags | O_NOFOLLOW);
+      }
+      if (next < 0)
+        package_path::fail("could not traverse rejected directory", destination, errno);
+      to.reset(next);
+    }
+
+    // Atomic, non-overwriting rename. In particular, never overwrite an
+    // older rejected version. EXDEV/unsupported filesystems fail closed.
+    if (syscall(SYS_renameat2, from.get(), source.back().c_str(),
+                to.get(), target.back().c_str(), RENAME_NOREPLACE) < 0)
+      package_path::fail("could not stage", file + " -> " + destination, errno);
+
+    std::cout << utilname << ": staging obsolete protected file " << file
+              << " in rejected tree" << std::endl;
+  }
 }
 
 /*!

@@ -46,6 +46,10 @@ if get_option('tests').allowed()
     test('pkgutil paths - ' + scenario, operations_test, args: [scenario])
   endforeach
 
+  foreach scenario : ['rejected-staging', 'rejected-staging-failure']
+    test('pkgutil staging - ' + scenario, operations_test, args: [scenario])
+  endforeach
+
   features_test = executable(
     'pkgcore-features-test',
     'pkgcore_features.cpp',

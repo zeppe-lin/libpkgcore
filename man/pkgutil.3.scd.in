@@ -38,6 +38,8 @@ public:
     void db_rm_files(std::set<std::string> files,
                      const std::set<std::string>& keep_list);
 
+    void stage_rejected_files(const files_t& files) const;
+
     std::set<std::string>
     db_find_conflicts(const std::string& name,
                       const pkginfo_t& info);
@@ -117,6 +119,15 @@ generation do not require an open database.
 	Detects file conflicts with existing packages.
 
 # PACKAGE OPERATIONS
+
+*stage\_rejected\_files()*
+	Moves selected non-directory paths into the rejected tree, preserving
+	their relative layout and inode metadata. Requires an exclusive
+	session. Missing sources are ignored. Intermediate symlinks, existing
+	destinations and cross-filesystem renames are errors. Symlink objects
+	are moved without dereferencing them. Earlier successful moves are
+	not rolled back. The database is unchanged; callers select unshared
+	paths and decide when to relinquish their ownership.
 
 *pkg\_open()*
 	Reads package archive and extracts metadata. A partial read is an

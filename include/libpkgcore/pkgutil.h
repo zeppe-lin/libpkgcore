@@ -210,6 +210,16 @@ public:
    */
   void db_rm_files(std::set<std::string> files, const std::set<std::string>& keep_list);
 
+  /*! \brief Move caller-selected files into the rejected tree.
+   * Paths must be canonical root-relative non-directory entries. Missing
+   * sources are harmless; existing destinations and cross-device moves
+   * fail without replacing data. Symlink objects are moved, not followed.
+   * Requires an exclusive database session. Does not modify ownership;
+   * callers select unshared paths and decide when to relinquish ownership.
+   * Earlier moves are not rolled back if a subsequent move fails.
+   */
+  void stage_rejected_files(const files_t& files) const;
+
   /*!
    * \brief Finds file conflicts for a package.
    * \param name Package name.

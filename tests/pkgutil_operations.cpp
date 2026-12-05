@@ -705,6 +705,92 @@ void archive_replacement()
   require(!f.exists("tree") && outside.exists("sentinel"), "normal removal failed after extraction");
 }
 
+// Stage real filesystem objects without changing the ownership snapshot.
+void rejected_staging()
+{
+  fixture f;
+  const std::string rejected(pkgutil::PKG_REJECTED);
+  f.make_dir("etc");
+  f.write("etc/old", "local configuration");
+  require(chmod(f.pathname("etc/old").c_str(), 0600) == 0, "chmod failed");
+  f.link("missing-target", "etc/alias");
+  f.directories.push_back(f.pathname(rejected));
+  f.directories.push_back(f.pathname(rejected + "/etc"));
+  for (const auto& name : {"old", "alias"})
+    f.files.push_back(f.pathname(rejected + "/etc/" + name));
+
+  struct stat before, after;
+  require(lstat(f.pathname("etc/old").c_str(), &before) == 0, "fixture stat failed");
+  pkgutil util("staging-test");
+  rejects([&] { util.stage_rejected_files({"etc/old"}); }, "unopened staging succeeded");
+  {
+    pkgutil reader("reader");
+    reader.db_open(f.root, false);
+    rejects([&] { reader.stage_rejected_files({"etc/old"}); }, "shared session staged file");
+  }
+  util.db_open(f.root, true);
+  const auto old = manifest({"etc/", "etc/old", "etc/alias", "etc/missing"});
+  util.db_add_pkg("old", old);
+  util.db_commit();
+  util.stage_rejected_files({"etc/old", "etc/alias", "etc/missing"});
+  require(!f.exists("etc/old") && !f.exists("etc/alias"), "original remains");
+  require(contents(f.pathname(rejected + "/etc/old")) == "local configuration",
+          "staged content changed");
+  require(lstat(f.pathname(rejected + "/etc/old").c_str(), &after) == 0 &&
+          before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+          before.st_mode == after.st_mode && before.st_uid == after.st_uid &&
+          before.st_gid == after.st_gid && before.st_mtime == after.st_mtime,
+          "staged metadata changed");
+  char target[64];
+  const auto length = readlink(f.pathname(rejected + "/etc/alias").c_str(), target, sizeof(target));
+  require(length == 14 && std::string(target, length) == "missing-target", "symlink payload changed");
+  require(util.getPackages().at("old").files == old.files, "staging changed ownership");
+  util.stage_rejected_files({"etc/old", "etc/alias", "etc/missing"}); // retry
+  util.db_rm_pkg("old");
+  util.db_commit();
+  require(!util.db_find_pkg("old") && f.exists(rejected + "/etc/old"), "removal lost staged data");
+}
+
+void rejected_staging_failure()
+{
+  fixture f, outside;
+  const std::string rejected(pkgutil::PKG_REJECTED);
+  f.make_dir("etc");
+  f.write("etc/old", "local");
+  f.write("etc/first", "first");
+  outside.write("sentinel", "outside");
+  f.make_dir(rejected);
+  f.make_dir(rejected + "/etc");
+  f.write(rejected + "/etc/old", "previous rejection");
+  f.link(outside.root, "alias");
+  f.link(outside.root, rejected + "/alias");
+  f.make_dir("directory");
+  pkgutil util("staging-test");
+  util.db_open(f.root, true);
+  const auto old = manifest({"etc/old"});
+  util.db_add_pkg("old", old);
+  util.db_commit();
+  const auto db = contents(f.pathname(pkgutil::PKG_DB));
+  rejects([&] { util.stage_rejected_files({"etc/old"}); }, "existing rejection overwritten");
+  require(contents(f.pathname("etc/old")) == "local" &&
+          contents(f.pathname(rejected + "/etc/old")) == "previous rejection", "collision lost data");
+  rejects([&] { util.stage_rejected_files({"alias/sentinel"}); }, "source symlink traversed");
+  // Replace a normal destination directory with an alias to the outside.
+  f.make_dir("destination");
+  f.write("destination/sentinel", "local destination");
+  f.link(outside.root, rejected + "/destination");
+  rejects([&] { util.stage_rejected_files({"destination/sentinel"}); }, "destination symlink traversed");
+  require(contents(outside.pathname("sentinel")) == "outside" &&
+          contents(f.pathname("destination/sentinel")) == "local destination", "outside write or source loss");
+  rejects([&] { util.stage_rejected_files({"etc/first", "z/../bad"}); }, "invalid path accepted");
+  require(f.exists("etc/first"), "validation did not precede mutation");
+  rejects([&] { util.stage_rejected_files({"directory/"}); }, "directory marker accepted");
+  rejects([&] { util.stage_rejected_files({"directory"}); }, "directory moved");
+  rejects([&] { util.stage_rejected_files({rejected + "/etc/old"}); }, "recursive staging accepted");
+  require(util.getPackages().at("old").files == old.files &&
+          contents(f.pathname(pkgutil::PKG_DB)) == db, "staging failure changed ownership");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -729,6 +815,8 @@ int main(int argc, char** argv)
     else if (test == "relative-root") relative_root();
     else if (test == "removal-boundary") removal_boundary();
     else if (test == "archive-replacement") archive_replacement();
+    else if (test == "rejected-staging") rejected_staging();
+    else if (test == "rejected-staging-failure") rejected_staging_failure();
     else if (test.find("boundary-") == 0) archive_boundary(test.substr(9));
     else throw std::runtime_error("unknown test case");
   }
