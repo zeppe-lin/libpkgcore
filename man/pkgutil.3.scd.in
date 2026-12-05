@@ -119,10 +119,8 @@ active).
 # SYSTEM INTEGRATION
 
 *ldconfig()*
-	Executes system ldconfig utility.
-
-*print\_version()*
-	Outputs library version and feature information.
+	Executes the system ldconfig utility when its configuration exists
+	beneath the selected root. Waits for completion and throws on failure.
 
 # ERROR HANDLING
 

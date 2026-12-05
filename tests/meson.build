@@ -6,4 +6,11 @@ if get_option('tests').allowed()
   )
 
   test('pkgutil preserves signal state', pkgutil_signal_neutral_test)
+
+  ldconfig_test = executable(
+    'ldconfig-test',
+    'ldconfig.cpp',
+    include_directories: include_directories('../src'),
+  )
+  test('ldconfig propagates child failure', ldconfig_test)
 endif

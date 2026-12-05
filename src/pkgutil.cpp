@@ -15,6 +15,7 @@
 #include "libpkgcore/pkgutil.h"
 
 #include "libpkgcore-config.h"
+#include "ldconfig.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -1304,86 +1305,26 @@ pkgutil::pkg_install(const std::string& filename,
 }
 
 /*!
- * \brief Executes ldconfig to update shared library cache.
- *
- * \details
- * This method is responsible for running the `ldconfig` utility to
- * update the shared library cache.  It is typically called after
- * installing or removing packages that contain shared libraries.
- * The method performs the following steps:
- *
- * 1.  Configuration File Check:
- *     Checks if the `ldconfig` configuration file (`LDCONFIG_CONF`)
- *     exists within the root directory.  `ldconfig` is only executed
- *     if this configuration file exists, as it indicates that shared
- *     libraries are managed on the system.
- * 2.  Fork Process:
- *     If the configuration file exists, it forks a child process
- *     using `fork()`.
- * 3.  Execute ldconfig in Child Process:
- *     In the child process, it attempts to execute `ldconfig` using
- *     `execl()`.  The `-r` option is passed to `ldconfig` along with
- *     the root directory to specify an alternate root for scanning
- *     shared libraries.  If `execl()` fails, an error message is
- *     printed to `std::cerr`, and the child process exits with
- *     failure status.
- * 4.  Wait for Child Process in Parent:
- *     In the parent process, it waits for the child process to
- *     complete using `waitpid()`.  If `waitpid()` fails, a
- *     `std::runtime_error` is thrown.
- *
- * This method uses `fork()` and `execl()` to execute `ldconfig` in a
- * separate process to avoid blocking the package management utility
- * and to ensure that `ldconfig` runs with the correct environment and
- * permissions.  Error handling is included for fork and waitpid
- * system calls, as well as for the case where `ldconfig` execution
- * fails within the child process.
+ * \brief Executes ldconfig and waits for successful completion.
+ * \throws std::runtime_error If configuration inspection, process creation,
+ *                            waiting, or execution fails.
  */
 void
 pkgutil::ldconfig()
     const
 {
-  /*
-   * Only execute ldconfig if /etc/ld.so.conf exists in root.
-   */
-  if (file_exists(root + LDCONFIG_CONF))
+  const std::string config = root + LDCONFIG_CONF;
+  struct stat status;
+  if (lstat(config.c_str(), &status) == -1)
   {
-    // Fork process to run ldconfig
-    pid_t pid = fork();
-
-    if (pid == -1)
-    {
-      throw std::runtime_error(std::string("fork() failed: ") +
-                               strerror(errno));
-    }
-
-    if (pid == 0)
-    {
-      // Child process: execute ldconfig
-
-      // Execute ldconfig with root path
-      execl(LDCONFIG, LDCONFIG, "-r", root.c_str(),
-            static_cast<char *>(0));
-
-      const char* msg = strerror(errno);
-
-      std::cerr << utilname << ": could not execute " << LDCONFIG
-                << ": " << msg << std::endl;
-
-      // Exit child process on execl failure
-      exit(EXIT_FAILURE);
-    }
-    else
-    {
-      // Parent process: wait for child
-
-      if (waitpid(pid, 0, 0) == -1)
-      {
-        throw std::runtime_error(std::string("waitpid() failed: ") +
-                                 strerror(errno));
-      }
-    }
+    const int error = errno;
+    if (error == ENOENT)
+      return;
+    throw std::runtime_error("could not inspect " + config + ": " +
+                             strerror(error));
   }
+
+  pkgcore_detail::run_ldconfig(LDCONFIG, root);
 }
 
 /*!

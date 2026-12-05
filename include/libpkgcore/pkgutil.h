@@ -253,10 +253,12 @@ public:
    * \brief Executes ldconfig to update shared library cache.
    *
    * \details
-   * This method runs the `ldconfig` utility (if available) to update
+   * This method runs the `ldconfig` utility when its configuration
+   * file exists beneath the selected root, to update
    * the shared library cache after package installation or removal,
    * ensuring that the system recognizes newly installed or removed
    * shared libraries.
+   * \throws std::runtime_error If inspection, fork, wait or execution fails.
    */
   void ldconfig() const;
 
