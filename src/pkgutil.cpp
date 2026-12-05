@@ -92,20 +92,20 @@ using __gnu_cxx::stdio_filebuf;
  * \var pkgutil::PKG_DB
  * \brief Path to the package database file (relative to root).
  */
-const char* pkgutil::PKG_DB         = SHAREDSTATEDIR"/pkg/db";
+const char* pkgutil::PKG_DB         = PKG_STATE_DIR"/db";
 
 /*!
  * \var pkgutil::PKG_DIR
  * \brief Path to the package directory (relative to root, for
  *        locking).
  */
-const char* pkgutil::PKG_DIR        = SHAREDSTATEDIR"/pkg";
+const char* pkgutil::PKG_DIR        = PKG_STATE_DIR;
 
 /*!
  * \var pkgutil::PKG_REJECTED
  * \brief Path to the rejected files directory (relative to root).
  */
-const char* pkgutil::PKG_REJECTED   = SHAREDSTATEDIR"/pkg/rejected";
+const char* pkgutil::PKG_REJECTED   = PKG_STATE_DIR"/rejected";
 
 /*!
  * \var pkgutil::VERSION_DELIM
@@ -124,7 +124,7 @@ const char* pkgutil::PKG_EXT        = ".pkg.tar";
  * \var pkgutil::LDCONFIG_CONF
  * \brief Path to the ldconfig configuration file (relative to root).
  */
-const char* pkgutil::LDCONFIG_CONF  = SYSCONFDIR"/ld.so.conf";
+const char* pkgutil::LDCONFIG_CONF  = LDCONFIG_CONF_PATH;
 
 /*!
  * \var pkgutil::LDCONFIG

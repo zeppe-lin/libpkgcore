@@ -11,7 +11,7 @@
 namespace pkgcore_detail {
 
 // The child must not run inherited C++ destructors or flush parent streams.
-inline void run_ldconfig(const char* executable, const std::string& root)
+static inline void run_ldconfig(const char* executable, const std::string& root)
 {
   const pid_t pid = fork();
   if (pid == -1)

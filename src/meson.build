@@ -4,6 +4,10 @@ foreach k, v: pkg_meta + install_paths
   conf.set_quoted(k, v)
 endforeach
 
+# Public database constants are relative to the selected package root.
+conf.set_quoted('PKG_STATE_DIR', install_paths['SHAREDSTATEDIR'].strip('/') / 'pkg')
+conf.set_quoted('LDCONFIG_CONF_PATH', install_paths['SYSCONFDIR'].strip('/') / 'ld.so.conf')
+
 conf.set10('ENABLE_EXTRACT_ACL', get_option('extract_acl'))
 conf.set10('ENABLE_EXTRACT_XATTR', get_option('extract_xattr'))
 

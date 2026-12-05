@@ -41,8 +41,8 @@ pkg_meta = {
 
 install_paths = {
   'PREFIX': prefix,
-  'SYSCONFDIR': get_option('sysconfdir'),
-  'SHAREDSTATEDIR': get_option('sharedstatedir'),
+  'SYSCONFDIR': prefix / get_option('sysconfdir'),
+  'SHAREDSTATEDIR': prefix / get_option('sharedstatedir'),
   'BINDIR': prefix / get_option('bindir'),
   'SBINDIR': prefix / get_option('sbindir'),
 }
