@@ -12,6 +12,7 @@
  */
 
 #include "libpkgcore/fs_utils.h"
+#include "package_path.h"
 
 #include <cstring>
 #include <fstream>
@@ -341,39 +342,28 @@ permissions_equal(const std::string& file1, const std::string& file2)
 }
 
 /*!
- * \brief Removes a file or a directory recursively.
- * \param basedir The base directory path.
- * \param filename The relative path of the file or directory to
- *                 remove within `basedir`.
- *
- * \details
- * This function removes a file or directory specified by `filename`
- * relative to `basedir`.  If `filename` is not equal to `basedir`
- * (to prevent accidental removal of the base directory itself) and
- * `remove()` call fails, it recursively calls `file_remove` on the
- * parent directory using `dirname()`.  This recursive call is likely
- * intended for directory cleanup after removing files within it, but
- * the logic might have unintended consequences as it attempts to
- * remove parent directories even if the initial `remove()` failed for
- * a file.
- *
- * \warning The recursive behavior of this function, especially
- *          calling `file_remove` on the parent directory after a
- *          failed `remove()` on a file, should be reviewed for
- *          correctness and potential issues.  The current
- *          implementation might lead to unintended directory
- *          removals.  It's recommended to carefully consider if
- *          recursive removal of parent directories is the desired
- *          behavior in all cases of `remove()` failure.
+ * \brief Removes one object and prunes empty parents below basedir.
+ * \details Both arguments use the same pathname namespace. The filename
+ * must be a strict descendant of basedir. Intermediate symlinks are refused.
  */
 void
 file_remove(const std::string& basedir, const std::string& filename)
 {
-  if (filename != basedir && !remove(filename.c_str()))
+  if (basedir.empty())
+    throw std::runtime_error("empty removal base");
+  std::string base = basedir;
+  while (base.size() > 1 && base.back() == '/') base.pop_back();
+  const std::string prefix = base == "/" ? base : base + "/";
+  if (filename == base || filename == prefix) return;
+  if (filename.compare(0, prefix.size(), prefix) != 0)
+    throw std::runtime_error("path outside removal base: " + filename);
+  std::string relative = filename.substr(prefix.size());
+  package_path::components(relative);
+  while (package_path::remove_one(base, relative))
   {
-    char* path = strdup(filename.c_str());
-
-    file_remove(basedir, dirname(path));
-    free(path);
+    if (relative.back() == '/') relative.pop_back();
+    const auto slash = relative.rfind('/');
+    if (slash == std::string::npos) break;
+    relative.erase(slash);
   }
 }

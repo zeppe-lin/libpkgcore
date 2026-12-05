@@ -16,10 +16,12 @@
 
 #include "libpkgcore-config.h"
 #include "ldconfig.h"
+#include "package_path.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -116,6 +118,17 @@ bool next_entry(struct archive* reader, struct archive_entry** entry,
                              archive_error(reader));
   if (!archive_entry_pathname(*entry))
     throw std::runtime_error("archive entry has no pathname: " + filename);
+  const std::string path = archive_entry_pathname(*entry);
+  package_path::components(path);
+  if (path.back() == '/' && !S_ISDIR(archive_entry_mode(*entry)))
+    throw std::runtime_error("non-directory archive entry with directory marker: " + path);
+  if (const char* target = archive_entry_hardlink(*entry))
+  {
+    const std::string hardlink(target);
+    package_path::components(hardlink);
+    if (hardlink.back() == '/')
+      throw std::runtime_error("invalid hardlink target: " + hardlink);
+  }
   return true;
 }
 
@@ -306,7 +319,15 @@ pkgutil::db_open(const std::string& path)
   /*
    * Read database from file.
    */
-  std::string new_root = trim_filename(path + "/");
+  if (path.empty() || path.find('\0') != std::string::npos)
+    throw std::runtime_error("invalid package root");
+  // Resolve the caller-selected root once. A later chdir must not retarget
+  // database and package operations that use the stored root.
+  std::unique_ptr<char, decltype(&free)> resolved(realpath(path.c_str(), nullptr), free);
+  if (!resolved)
+    throw std::runtime_error("could not resolve root " + path + ": " + strerror(errno));
+  std::string new_root = resolved.get();
+  if (new_root.back() != '/') new_root += '/';
   const std::string filename = new_root + PKG_DB;
 
   int fd = open(filename.c_str(), O_RDONLY);
@@ -339,7 +360,10 @@ pkgutil::db_open(const std::string& path)
 
     std::string file;
     while (std::getline(in, file) && !file.empty())
+    {
+      package_path::components(file);
       info.files.insert(file);
+    }
 
     if (!info.files.empty())
       loaded[name] = std::move(info);
@@ -508,6 +532,8 @@ void
 pkgutil::db_add_pkg(const std::string& name, const pkginfo_t& info)
 {
   require_open();
+  for (const auto& file : info.files)
+    package_path::components(file);
   packages[name] = info;
 }
 
@@ -537,30 +563,11 @@ namespace {
 void remove_owned_paths(const std::string& root,
                         const pkgutil::files_t& files)
 {
+  // Validate the entire set before performing the first deletion.
+  for (const auto& file : files)
+    package_path::components(file);
   for (auto i = files.rbegin(); i != files.rend(); ++i)
-  {
-    const std::string filename = root + *i;
-    struct stat status;
-    if (lstat(filename.c_str(), &status) == -1)
-    {
-      const int error = errno;
-      if (error == ENOENT)
-        continue;
-      throw std::runtime_error("could not inspect " + filename + ": " +
-                               strerror(error));
-    }
-
-    if (remove(filename.c_str()) == -1)
-    {
-      const int error = errno;
-      if (error == ENOENT ||
-          (S_ISDIR(status.st_mode) &&
-           (error == ENOTEMPTY || error == EEXIST)))
-        continue;
-      throw std::runtime_error("could not remove " + filename + ": " +
-                               strerror(error));
-    }
-  }
+    package_path::remove_one(root, *i);
 }
 
 } // namespace
@@ -602,6 +609,8 @@ pkgutil::db_rm_files(std::set<std::string> files,
                      const std::set<std::string>& keep_list)
 {
   require_open();
+  for (const auto& file : files)
+    package_path::components(file);
   files_t deletions = files;
   for (const auto& file : keep_list)
     deletions.erase(file);
@@ -697,9 +706,8 @@ pkgutil::db_find_conflicts(const std::string& name,
   for (std::set<std::string>::iterator
        i = info.files.begin(); i != info.files.end(); ++i)
   {
-    const std::string filename = root + *i;
-
-    if (file_exists(filename) && files.find(*i) == files.end())
+    struct stat status;
+    if (package_path::inspect(root, *i, status) && files.find(*i) == files.end())
     {
       files.insert(files.end(), *i);
     }
@@ -901,18 +909,13 @@ pkgutil::pkg_install(const std::string& filename,
   struct archive*      archive;
   struct archive_entry* entry;
   unsigned int         i;
-  char                 buf[PATH_MAX];
-  std::string          absroot;
 
   auto opened = open_archive(filename);
   // Resolve relative hardlink targets from the selected root, as before.
   extraction_directory directory(root);
   auto reader = std::move(opened);
   archive = reader.get();
-  if (!getcwd(buf, sizeof(buf)))
-    throw std::runtime_error("could not determine extraction root: " +
-                             std::string(strerror(errno)));
-  absroot = buf;
+  std::set<std::string> extracted_regular;
   std::string first_error;
 
   // Iterate through archive entries for extraction
@@ -923,12 +926,10 @@ pkgutil::pkg_install(const std::string& filename,
     std::string archive_filename = archive_entry_pathname(entry);
 
     // Construct path to rejected directory
-    std::string reject_dir = trim_filename(absroot +
-        std::string("/") + std::string(PKG_REJECTED));
+    const std::string reject_dir = PKG_REJECTED;
 
     // Construct original filename (target install path)
-    std::string original_filename = trim_filename(absroot +
-        std::string("/") + archive_filename);
+    const std::string original_filename = archive_filename;
 
     // Initially real == original
     std::string real_filename = original_filename;
@@ -951,25 +952,50 @@ pkgutil::pkg_install(const std::string& filename,
     /*
      * Check if file should be rejected (kept, not overwritten).
      */
-    if (file_exists(real_filename) && keep_list.find(archive_filename)
-        != keep_list.end())
+    struct stat existing;
+    const bool original_exists = package_path::inspect(".", original_filename, existing);
+    if (original_exists && original_filename.back() == '/' &&
+        !S_ISDIR(existing.st_mode))
+      throw std::runtime_error("directory entry names a non-directory: " + original_filename);
+    if (original_exists && keep_list.find(archive_filename) != keep_list.end())
     {
       // Construct path to rejected file
       real_filename = trim_filename(reject_dir + std::string("/") +
           archive_filename);
     }
 
+    // Refuse symlink parents in the rejected tree as well.
+    if (real_filename != original_filename &&
+        package_path::inspect(".", real_filename, existing) &&
+        real_filename.back() == '/' && !S_ISDIR(existing.st_mode))
+      throw std::runtime_error("rejected directory names a non-directory: " + real_filename);
+
+    // Hardlinks must refer to a regular object extracted by this operation,
+    // not an arbitrary pre-existing object or a filtered/rejected target.
+    if (const char* target = archive_entry_hardlink(entry))
+    {
+      struct stat status;
+      if (!extracted_regular.count(target) ||
+          !package_path::inspect(".", target, status) || !S_ISREG(status.st_mode))
+        throw std::runtime_error("invalid or unavailable hardlink target: " + std::string(target));
+    }
+
     // Set the actual pathname for extraction (could be original or
     // rejected path)
-    archive_entry_set_pathname(entry,
-        const_cast<char*>(real_filename.c_str()));
+    archive_entry_set_pathname(entry, real_filename.c_str());
 
     /*
      * Extract file with specified flags (permissions, ownership,
      * etc.).
      */
+    // UNLINK would make SECURE_SYMLINKS remove intermediate symlinks.
+    // SAFE_WRITES replaces regular files rather than mutating an existing
+    // inode shared with another pathname.
     auto flags = ARCHIVE_EXTRACT_OWNER | ARCHIVE_EXTRACT_PERM
-               | ARCHIVE_EXTRACT_TIME  | ARCHIVE_EXTRACT_UNLINK;
+               | ARCHIVE_EXTRACT_TIME  | ARCHIVE_EXTRACT_SAFE_WRITES
+               | ARCHIVE_EXTRACT_SECURE_NODOTDOT
+               | ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS
+               | ARCHIVE_EXTRACT_SECURE_SYMLINKS;
 
 #if ENABLE_EXTRACT_ACL
     // Enable ACL extraction if compiled with ACL support
@@ -994,6 +1020,10 @@ pkgutil::pkg_install(const std::string& filename,
         first_error = message;
       continue;
     }
+
+    if (real_filename == original_filename &&
+        (S_ISREG(archive_entry_mode(entry)) || archive_entry_hardlink(entry)))
+      extracted_regular.insert(archive_filename);
 
     /*
      * Check if file was rejected (installed to rejected dir).
@@ -1208,6 +1238,13 @@ pkgutil::pkg_footprint(const std::string& filename)
 
   // Sort files by path for consistent output
   std::sort(files.begin(), files.end());
+  for (const auto& file : files)
+    if (!file.hard.empty())
+    {
+      const auto target = std::lower_bound(files.begin(), files.end(), file.hard);
+      if (target == files.end() || target->path != file.hard)
+        throw std::runtime_error("missing hardlink target: " + file.hard);
+    }
 
   /*
    * Pass 2: Print footprint using collected metadata.

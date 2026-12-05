@@ -37,6 +37,15 @@ if get_option('tests').allowed()
     test('pkgutil archive - ' + scenario, operations_test, args: [scenario])
   endforeach
 
+  foreach scenario : ['invalid-paths', 'relative-root', 'removal-boundary', 'archive-replacement',
+                      'boundary-traversal', 'boundary-absolute', 'boundary-symlink-parent',
+                      'boundary-archive-symlink', 'boundary-directory-symlink',
+                      'boundary-rejected-symlink',
+                      'boundary-hardlink-traversal', 'boundary-hardlink-absolute',
+                      'boundary-hardlink-existing', 'boundary-hardlink-filtered']
+    test('pkgutil paths - ' + scenario, operations_test, args: [scenario])
+  endforeach
+
   features_test = executable(
     'pkgcore-features-test',
     'pkgcore_features.cpp',

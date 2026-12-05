@@ -44,13 +44,18 @@ comparison, and mutation.
 	Compares mode, UID, and GID.
 
 *file_remove()*
-	Recursively removes a file or directory relative to basedir.
+	Removes one object and prunes empty parents below basedir. Both
+	arguments use the same pathname namespace. The base is never removed.
+	Intermediate symlinks and paths outside the base are refused.
+	Missing objects and nonempty directories stop cleanup; other
+	failures throw std::runtime\_error.
 
 # NOTES
 
 *file_remove()* performs destructive operations without rollback.
 
-Callers must ensure correctness of paths.
+Callers must choose a trusted base directory and serialize filesystem
+mutation. Other inspection helpers accept ordinary filesystem paths.
 
 # SEE ALSO
 

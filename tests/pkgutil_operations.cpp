@@ -188,9 +188,23 @@ void permission_failure_unprivileged()
   const auto info = manifest({"locked/file"});
   util.db_add_pkg("a", info);
   require(chmod(f.pathname("locked").c_str(), 0500) == 0, "chmod failed");
-  rejects([&] { util.db_rm_pkg("a"); }, "unlink failure was swallowed");
+  try
+  {
+    util.db_rm_pkg("a");
+    throw std::logic_error("unlink failure was swallowed");
+  }
+  catch (const std::runtime_error& error)
+  {
+    require(std::string(error.what()).find("could not remove locked/file") != std::string::npos,
+            "permission fixture did not reach unlink");
+  }
   require(f.exists("locked/file") && util.getPackages().at("a").files == info.files,
           "failed unlink lost ownership");
+  // A write/search-only parent does not need read permission for unlink.
+  require(chmod(f.pathname("locked").c_str(), 0300) == 0, "chmod failed");
+  util.db_rm_pkg("a");
+  require(!f.exists("locked/file") && !util.db_find_pkg("a"),
+          "write/search-only directory blocked valid removal");
 }
 
 // Run the real permission test with ordinary credentials even when package
@@ -266,8 +280,10 @@ std::string make_archive(fixture& f, const std::vector<tar_entry>& entries)
     archive_entry_set_pathname(entry.get(), value.path.c_str());
     archive_entry_set_uid(entry.get(), getuid());
     archive_entry_set_gid(entry.get(), getgid());
-    archive_entry_set_perm(entry.get(), 0644);
-    archive_entry_set_filetype(entry.get(), value.symlink.empty() ? AE_IFREG : AE_IFLNK);
+    const bool directory = !value.path.empty() && value.path.back() == '/';
+    archive_entry_set_perm(entry.get(), directory ? 0755 : 0644);
+    archive_entry_set_filetype(entry.get(), directory ? AE_IFDIR :
+                               (value.symlink.empty() ? AE_IFREG : AE_IFLNK));
     archive_entry_set_size(entry.get(), value.data.size());
     if (!value.hardlink.empty())
       archive_entry_set_hardlink(entry.get(), value.hardlink.c_str());
@@ -302,20 +318,24 @@ void normal_install()
   fixture f;
   const auto before = cwd();
   f.write("kept", "old configuration");
+  f.write("identical", "unchanged");
+  require(chmod(f.pathname("identical").c_str(), 0644) == 0, "chmod failed");
   f.make_dir(pkgutil::PKG_REJECTED);
   const auto rejected = std::string(pkgutil::PKG_REJECTED) + "/kept";
   for (const auto& path : {std::string("payload"), std::string("hard"),
-                          std::string("soft"), std::string("skip"), rejected})
+                          std::string("soft"), std::string("skip"), rejected,
+                          std::string(pkgutil::PKG_REJECTED) + "/identical"})
     f.files.push_back(f.pathname(path));
   const auto path = make_archive(f, {{"payload", "new data", "", ""},
                                       {"hard", "", "payload", ""},
                                       {"soft", "", "", "payload"},
                                       {"kept", "new configuration", "", ""},
+                                      {"identical", "unchanged", "", ""},
                                       {"skip", "not installed", "", ""}});
   pkgutil util("archive-test");
   const auto package = util.pkg_open(path); // Archive-only operations need no root.
   require(package.first == "fixture" && package.second.version == "1", "package identity changed");
-  require(package.second.files == manifest({"payload", "hard", "soft", "kept", "skip"}).files,
+  require(package.second.files == manifest({"payload", "hard", "soft", "kept", "identical", "skip"}).files,
           "archive manifest differs");
   std::ostringstream footprint;
   auto* previous = std::cout.rdbuf(footprint.rdbuf());
@@ -329,12 +349,15 @@ void normal_install()
           "footprint lost regular file or link records");
   db_lock lock(f.root);
   util.db_open(f.root);
-  util.pkg_install(path, {"kept"}, {"skip"}, true);
+  util.pkg_install(path, {"kept", "identical"}, {"skip"}, true);
   require(cwd() == before, "installation changed caller working directory");
   require(contents(f.pathname("payload")) == "new data", "payload differs");
   require(contents(f.pathname("kept")) == "old configuration", "kept file overwritten");
   require(contents(f.pathname(rejected)) == "new configuration", "rejected file differs");
   require(!f.exists("skip"), "filtered file installed");
+  require(!f.exists(std::string(pkgutil::PKG_REJECTED) + "/identical") &&
+          contents(f.pathname("identical")) == "unchanged",
+          "identical rejected file was not cleaned up");
   struct stat original, hard, soft;
   require(stat(f.pathname("payload").c_str(), &original) == 0 &&
           stat(f.pathname("hard").c_str(), &hard) == 0 &&
@@ -395,6 +418,214 @@ void extraction_failure(bool upgrade)
   require(f.exists("later") == upgrade, "upgrade continuation policy changed");
 }
 
+// Check the boundary at all entry points which consume ownership paths.
+// The outside fixture is deliberately disposable and has no host data.
+void invalid_paths()
+{
+  fixture f, outside;
+  outside.write("sentinel", "untouched");
+  const std::string escape = "../" + outside.root.substr(5) + "/sentinel";
+  db_lock lock(f.root);
+  pkgutil util("path-test");
+  util.db_open(f.root);
+  for (const auto& path : {escape, outside.pathname("sentinel"),
+                          std::string("a/../b"), std::string("./b"),
+                          std::string("a//b"), std::string("a\nb")})
+  {
+    const auto info = manifest({path});
+    rejects([&] { util.db_add_pkg("invalid", info); }, "invalid manifest accepted");
+    rejects([&] { util.db_find_conflicts("invalid", info); }, "invalid conflict path accepted");
+    rejects([&] { util.db_rm_files(info.files, {}); }, "invalid removal path accepted");
+    require(!util.db_find_pkg("invalid"), "invalid manifest published");
+  }
+  // A corrupt on-disk record must not replace a previously opened snapshot.
+  fixture corrupt;
+  corrupt.write(pkgutil::PKG_DB, "invalid\n1\n" + escape + "\n\n");
+  util.db_add_pkg("valid", manifest({"sentinel"}));
+  rejects([&] { util.db_open(corrupt.root); }, "invalid database accepted");
+  rejects([&] { util.db_open(""); }, "empty root accepted");
+  require(util.db_find_pkg("valid") && !util.db_find_pkg("invalid"),
+          "invalid database replaced snapshot");
+  require(contents(outside.pathname("sentinel")) == "untouched", "outside file changed");
+}
+
+void relative_root()
+{
+  fixture f, outside;
+  f.write("owned");
+  outside.write("owned", "untouched");
+  db_lock lock(f.root);
+  pkgutil util("path-test");
+  const auto before = cwd();
+  require(chdir("/tmp") == 0, "chdir failed");
+  try { util.db_open(f.root.substr(5)); }
+  catch (...) { chdir(before.c_str()); throw; }
+  require(chdir(before.c_str()) == 0, "restore directory failed");
+  util.db_add_pkg("a", manifest({"owned"}));
+  util.db_commit();
+  util.db_rm_pkg("a");
+  require(!f.exists("owned") && contents(outside.pathname("owned")) == "untouched",
+          "relative root was retargeted by chdir");
+}
+
+void removal_boundary()
+{
+  fixture f, outside;
+  outside.write("sentinel", "untouched");
+  f.link(outside.root, "alias");
+  db_lock lock(f.root);
+  pkgutil util("path-test");
+  util.db_open(f.root);
+  const auto info = manifest({"alias/sentinel"});
+  util.db_add_pkg("a", info);
+  rejects([&] { util.db_rm_pkg("a"); }, "symlink-parent removal accepted");
+  rejects([&] { util.db_rm_files(info.files, {}); }, "symlink-parent conflict removal accepted");
+  rejects([&] { util.db_find_conflicts("b", info); }, "symlink-parent conflict inspection accepted");
+  rejects([&] { file_remove(f.root, f.pathname("alias/sentinel")); }, "cleanup followed symlink");
+  rejects([&] { file_remove(f.root, outside.pathname("sentinel")); }, "cleanup escaped base");
+  rejects([&] { file_remove(f.root, f.pathname("alias/")); }, "cleanup removed stale directory symlink");
+  require(util.getPackages().at("a").files == info.files, "unsafe removal lost ownership");
+  require(contents(outside.pathname("sentinel")) == "untouched", "outside file changed");
+  // A stale directory marker is not authority to remove a symlink owned
+  // under the same spelling without a slash. A symlink itself is an object.
+  util.db_add_pkg("a", manifest({"alias/"}));
+  rejects([&] { util.db_rm_pkg("a"); }, "stale directory marker removed symlink");
+  require(f.exists("alias") && util.getPackages().at("a").files.count("alias/"),
+          "stale directory marker lost ownership");
+  util.db_add_pkg("a", manifest({"alias"}));
+  util.db_rm_pkg("a");
+  require(!f.exists("alias") && outside.exists("sentinel"), "final symlink was followed");
+  f.make_dir("prune");
+  f.make_dir("prune/child");
+  f.write("prune/child/file");
+  file_remove(f.root, f.pathname("prune/child/file"));
+  require(!f.exists("prune") && file_exists(f.root), "cleanup did not stop at base");
+}
+
+void archive_boundary(const std::string& scenario)
+{
+  fixture f, outside;
+  outside.write("sentinel", "untouched");
+  const std::string escape = "../" + outside.root.substr(5) + "/sentinel";
+  const std::string absolute = outside.pathname("sentinel");
+  std::vector<tar_entry> entries;
+  std::set<std::string> keep, skip;
+  bool invalid_header = false;
+  if (scenario == "traversal" || scenario == "absolute")
+  {
+    entries.push_back({scenario == "traversal" ? escape : absolute, "changed", "", ""});
+    invalid_header = true;
+  }
+  else if (scenario == "symlink-parent")
+  {
+    f.link(outside.root, "alias");
+    entries.push_back({"alias/sentinel", "changed", "", ""});
+  }
+  else if (scenario == "directory-symlink")
+  {
+    f.link(outside.root, "alias");
+    entries.push_back({"alias/", "", "", ""});
+  }
+  else if (scenario == "archive-symlink")
+  {
+    f.files.push_back(f.pathname("alias"));
+    entries = {{"alias", "", "", outside.root}, {"alias/sentinel", "changed", "", ""}};
+  }
+  else if (scenario == "rejected-symlink")
+  {
+    f.write("sentinel", "original");
+    f.link(outside.root, pkgutil::PKG_REJECTED);
+    keep.insert("sentinel");
+    entries.push_back({"sentinel", "changed", "", ""});
+  }
+  else if (scenario == "hardlink-traversal" || scenario == "hardlink-absolute")
+  {
+    entries.push_back({"hard", "", scenario == "hardlink-traversal" ? escape : absolute, ""});
+    invalid_header = true;
+  }
+  else if (scenario == "hardlink-existing")
+  {
+    // A pre-existing inode is not a target owned by this extraction.
+    require(link(absolute.c_str(), f.pathname("existing").c_str()) == 0, "fixture hardlink failed");
+    f.files.push_back(f.pathname("existing"));
+    entries.push_back({"hard", "", "existing", ""});
+  }
+  else if (scenario == "hardlink-filtered")
+  {
+    f.write("existing", "old data");
+    skip.insert("existing");
+    entries = {{"existing", "new data", "", ""}, {"hard", "", "existing", ""}};
+  }
+  else throw std::runtime_error("unknown archive boundary case");
+  f.files.push_back(f.pathname("hard"));
+  const auto path = make_archive(f, entries);
+  pkgutil util("path-test");
+  if (invalid_header)
+  {
+    rejects([&] { util.pkg_open(path); }, "unsafe archive manifest accepted");
+    rejects([&] { util.pkg_footprint(path); }, "unsafe archive footprint accepted");
+  }
+  if (scenario == "hardlink-existing")
+    rejects([&] { util.pkg_footprint(path); }, "missing footprint hardlink accepted");
+  db_lock lock(f.root);
+  util.db_open(f.root);
+  const auto before = cwd();
+  rejects([&] { util.pkg_install(path, keep, skip, false); }, "unsafe archive installed");
+  require(cwd() == before, "failed extraction changed working directory");
+  require(contents(absolute) == "untouched" && !f.exists("hard"), "outside data or hardlink changed");
+  if (scenario == "symlink-parent" || scenario == "archive-symlink" ||
+      scenario == "directory-symlink")
+  {
+    struct stat status;
+    require(lstat(f.pathname("alias").c_str(), &status) == 0 && S_ISLNK(status.st_mode),
+            "extraction replaced symlink parent");
+  }
+  if (scenario == "rejected-symlink")
+    require(contents(f.pathname("sentinel")) == "original", "kept file changed");
+}
+
+void archive_replacement()
+{
+  fixture f, outside;
+  outside.write("sentinel", "untouched");
+  require(link(outside.pathname("sentinel").c_str(), f.pathname("replace").c_str()) == 0,
+          "fixture hardlink failed");
+  f.files.push_back(f.pathname("replace"));
+  f.link(outside.pathname("sentinel"), "replace-link");
+  f.make_dir("tree");
+  f.make_dir("empty-dir");
+  f.files.push_back(f.pathname("empty-dir"));
+  f.files.push_back(f.pathname("tree/file"));
+  f.files.push_back(f.pathname("tree/hard"));
+  f.files.push_back(f.pathname("tree/soft"));
+  const auto path = make_archive(f, {{"replace", "new", "", ""},
+      {"replace-link", "new", "", ""}, {"empty-dir", "new", "", ""},
+      {"tree/", "", "", ""},
+      {"tree/file", "payload", "", ""}, {"tree/hard", "", "tree/file", ""},
+      {"tree/soft", "", "", outside.pathname("sentinel")}});
+  db_lock lock(f.root);
+  pkgutil util("path-test");
+  util.db_open(f.root);
+  const auto package = util.pkg_open(path);
+  require(package.second.files.count("tree/") == 1, "directory marker lost");
+  util.pkg_install(path, {}, {}, false);
+  require(contents(outside.pathname("sentinel")) == "untouched", "replacement modified outside inode");
+  require(contents(f.pathname("replace")) == "new" && contents(f.pathname("replace-link")) == "new" &&
+          contents(f.pathname("empty-dir")) == "new",
+          "ordinary file replacement failed");
+  struct stat first, second;
+  require(stat(f.pathname("tree/file").c_str(), &first) == 0 &&
+          stat(f.pathname("tree/hard").c_str(), &second) == 0 && first.st_ino == second.st_ino,
+          "valid nested hardlink failed");
+  require(lstat(f.pathname("tree/soft").c_str(), &second) == 0 && S_ISLNK(second.st_mode),
+          "absolute symlink object rejected");
+  util.db_add_pkg(package.first, package.second);
+  util.db_commit();
+  util.db_open(f.root);
+  util.db_rm_pkg(package.first);
+  require(!f.exists("tree") && outside.exists("sentinel"), "normal removal failed after extraction");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -414,6 +645,11 @@ int main(int argc, char** argv)
     else if (test == "truncated-install") truncated_archive("install");
     else if (test == "install-failure") extraction_failure(false);
     else if (test == "upgrade-failure") extraction_failure(true);
+    else if (test == "invalid-paths") invalid_paths();
+    else if (test == "relative-root") relative_root();
+    else if (test == "removal-boundary") removal_boundary();
+    else if (test == "archive-replacement") archive_replacement();
+    else if (test.find("boundary-") == 0) archive_boundary(test.substr(9));
     else throw std::runtime_error("unknown test case");
   }
   catch (const std::exception& error)

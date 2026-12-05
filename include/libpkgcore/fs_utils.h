@@ -79,9 +79,11 @@ bool file_equal(const std::string& file1, const std::string& file2);
 bool permissions_equal(const std::string& file1, const std::string& file2);
 
 /*!
- * \brief Removes a file or a directory recursively.
- * \param basedir The base directory path.
- * \param filename The relative path of the file or directory to
- *                 remove within `basedir`.
+ * \brief Removes one object and prunes empty parent directories.
+ * \param basedir The caller-selected base directory (never removed).
+ * \param filename A strict descendant pathname in the same namespace
+ *                 as basedir, not a path relative to basedir.
+ * \throws std::runtime_error On invalid paths or filesystem errors,
+ *         except absent objects and nonempty directories.
  */
 void file_remove(const std::string& basedir, const std::string& filename);

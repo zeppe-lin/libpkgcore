@@ -75,7 +75,8 @@ generation do not require an open database.
 # DATABASE OPERATIONS
 
 *db\_open()*
-	Loads the package database into memory, replacing the previous root
+	Resolves the caller-selected nonempty root to an absolute path and
+	loads the package database into memory, replacing the previous root
 	and snapshot only after a successful read. Uncommitted changes to the
 	previous snapshot are discarded on success.
 
@@ -124,6 +125,28 @@ generation do not require an open database.
 
 *pkg\_footprint()*
 	Prints archive contents in footprint format.
+
+# PACKAGE PATHS
+
+Archive entries and database ownership paths must be root-relative,
+with no empty, dot or dot-dot components, embedded newline, carriage
+return or NUL. A trailing slash denotes a directory. Absolute symbolic
+link targets remain valid link contents, not extraction paths.
+
+Removal and conflict inspection refuse intermediate symlinks. A
+directory marker cannot authorize deletion of a non-directory.
+Extraction uses relative paths and libarchive secure extraction
+flags. It refuses symlink parents, including in the rejected tree,
+and requires hardlink targets to have been successfully extracted
+as regular objects at their original paths during the same operation.
+A filtered or rejected target cannot satisfy this condition.
+
+These rules deliberately reject ambiguous ownership spellings and
+symlink aliases, even if an alias points inside the selected root.
+They do not turn package installation into a sandbox for hostile
+archives. Callers must select a trusted root, maintain exclusive
+access during mutation, and prevent concurrent changes to the root
+and its directory hierarchy. Extraction is not transactional.
 
 # FEATURES
 
