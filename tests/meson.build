@@ -32,7 +32,7 @@ if get_option('tests').allowed()
     test('pkgutil removal - ' + scenario, operations_test, args: [scenario])
   endforeach
 
-  foreach scenario : ['install', 'truncated-open', 'truncated-footprint',
+  foreach scenario : ['install', 'cross-package-symlinks', 'truncated-open', 'truncated-footprint',
                       'truncated-install', 'install-failure', 'upgrade-failure']
     test('pkgutil archive - ' + scenario, operations_test, args: [scenario])
   endforeach

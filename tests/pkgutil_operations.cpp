@@ -259,9 +259,10 @@ struct tar_entry
   std::string path, data, hardlink, symlink;
 };
 
-std::string make_archive(fixture& f, const std::vector<tar_entry>& entries)
+std::string make_archive(fixture& f, const std::vector<tar_entry>& entries,
+                         const std::string& filename = "fixture#1.pkg.tar")
 {
-  const std::string path = f.pathname("fixture#1.pkg.tar");
+  const std::string path = f.pathname(filename);
   f.files.push_back(path);
   std::unique_ptr<archive, decltype(&archive_write_free)> writer(
       archive_write_new(), archive_write_free);
@@ -372,6 +373,85 @@ void normal_install()
   util.db_open(f.root);
   require(util.getPackages().at("fixture").files == installed.files,
           "filtered installed manifest not persisted");
+}
+
+// A symlink is owned by the package that supplies the link, never by the
+// package that supplies its target. The target need not exist at extraction.
+void cross_package_symlinks()
+{
+  fixture f;
+  for (const auto& dir : {"etc", "usr", "usr/share", "usr/share/zoneinfo", "lib", "lib32"})
+    f.directories.push_back(f.pathname(dir));
+  for (const auto& file : {"etc/localtime", "etc/mtab", "lib/ld-linux.so.2",
+                          "usr/share/zoneinfo/UTC", "lib32/ld-linux.so.2"})
+    f.files.push_back(f.pathname(file));
+
+  const auto links = make_archive(f, {{"etc/", "", "", ""},
+    {"etc/localtime", "", "", "../usr/share/zoneinfo/UTC"},
+    {"etc/mtab", "", "", "../proc/self/mounts"},
+    {"lib/", "", "", ""},
+    {"lib/ld-linux.so.2", "", "", "/lib32/ld-linux.so.2"}}, "links#1.pkg.tar");
+  const auto targets = make_archive(f, {{"usr/", "", "", ""},
+    {"usr/share/", "", "", ""}, {"usr/share/zoneinfo/", "", "", ""},
+    {"usr/share/zoneinfo/UTC", "timezone", "", ""},
+    {"lib32/", "", "", ""}, {"lib32/ld-linux.so.2", "loader", "", ""}}, "targets#1.pkg.tar");
+
+  pkgutil util("cross-package-symlinks");
+  const auto link_pkg = util.pkg_open(links);
+  const auto target_pkg = util.pkg_open(targets);
+  require(link_pkg.second.files == manifest({"etc/", "etc/localtime", "etc/mtab",
+              "lib/", "lib/ld-linux.so.2"}).files, "link manifest claims its target");
+  std::ostringstream footprint;
+  auto* previous = std::cout.rdbuf(footprint.rdbuf());
+  try { util.pkg_footprint(links); }
+  catch (...) { std::cout.rdbuf(previous); throw; }
+  std::cout.rdbuf(previous);
+  for (const auto& row : {"\tetc/localtime -> ../usr/share/zoneinfo/UTC\n",
+                          "\tetc/mtab -> ../proc/self/mounts\n",
+                          "\tlib/ld-linux.so.2 -> /lib32/ld-linux.so.2\n"})
+    require(footprint.str().find(row) != std::string::npos, "symlink footprint changed");
+
+  db_lock lock(f.root);
+  util.db_open(f.root);
+  const auto install = [&](const std::string& archive,
+                           const std::pair<std::string, pkgutil::pkginfo_t>& package) {
+    require(util.db_find_conflicts(package.first, package.second).empty(),
+            "false conflict between link and target owners");
+    util.pkg_install(archive, {}, {}, false);
+    util.db_add_pkg(package.first, package.second);
+    util.db_commit();
+    util.db_open(f.root);
+  };
+  const auto verify_link = [&](const std::string& path, const std::string& target) {
+    char buffer[PATH_MAX];
+    const auto n = readlink(f.pathname(path).c_str(), buffer, sizeof(buffer));
+    require(n >= 0 && std::string(buffer, static_cast<std::size_t>(n)) == target,
+            "symlink object or target changed");
+  };
+  install(links, link_pkg); // No target has been installed yet.
+  verify_link("etc/localtime", "../usr/share/zoneinfo/UTC");
+  verify_link("etc/mtab", "../proc/self/mounts");
+  verify_link("lib/ld-linux.so.2", "/lib32/ld-linux.so.2");
+  require(!f.exists("usr/share/zoneinfo/UTC"), "link created its target");
+  install(targets, target_pkg);
+  require(contents(f.pathname("etc/localtime")) == "timezone", "relative link does not resolve");
+  util.db_rm_pkg("targets");
+  util.db_commit();
+  util.db_open(f.root);
+  require(!f.exists("usr/share/zoneinfo/UTC") && util.db_find_pkg("links"),
+          "removing target changed link ownership");
+  verify_link("etc/localtime", "../usr/share/zoneinfo/UTC");
+  verify_link("lib/ld-linux.so.2", "/lib32/ld-linux.so.2");
+  install(targets, target_pkg);
+  util.db_rm_pkg("links");
+  util.db_commit();
+  util.db_open(f.root);
+  require(!f.exists("etc/localtime") && !f.exists("lib/ld-linux.so.2"),
+          "link removal left a symlink behind");
+  require(contents(f.pathname("usr/share/zoneinfo/UTC")) == "timezone" &&
+          contents(f.pathname("lib32/ld-linux.so.2")) == "loader" &&
+          util.getPackages().at("targets").files == target_pkg.second.files,
+          "link removal changed target data or ownership");
 }
 
 void truncated_archive(const std::string& operation)
@@ -640,6 +720,7 @@ int main(int argc, char** argv)
     else if (test == "permission") permission_failure();
     else if (test == "unopened") unopened();
     else if (test == "install") normal_install();
+    else if (test == "cross-package-symlinks") cross_package_symlinks();
     else if (test == "truncated-open") truncated_archive("open");
     else if (test == "truncated-footprint") truncated_archive("footprint");
     else if (test == "truncated-install") truncated_archive("install");
