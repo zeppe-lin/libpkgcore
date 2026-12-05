@@ -178,6 +178,6 @@ LICENSE
 =======
 
 `libpkgcore` is licensed under the
-[GNU General Public License v2 or later](https://gnu.org/licenses/gpl.html).
+[GNU General Public License v3 or later](https://gnu.org/licenses/gpl.html).
 
 See `COPYING` for license terms and `COPYRIGHT` for notices.
