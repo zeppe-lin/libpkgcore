@@ -14,6 +14,9 @@
 #include <vector>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <grp.h>
+#include <cerrno>
 #include <unistd.h>
 #include <archive.h>
 #include <archive_entry.h>
@@ -173,13 +176,9 @@ void failed_removal(bool remove_package)
   else require(util.getPackages().at("a").files.empty(), "retry retained ownership");
 }
 
-void permission_failure()
+void permission_failure_unprivileged()
 {
-  if (geteuid() == 0)
-  {
-    std::cout << "SKIP: permission failure requires unprivileged execution\n";
-    std::exit(77);
-  }
+  require(geteuid() != 0, "permission fixture must be unprivileged");
   fixture f;
   f.make_dir("locked");
   f.write("locked/file");
@@ -192,6 +191,39 @@ void permission_failure()
   rejects([&] { util.db_rm_pkg("a"); }, "unlink failure was swallowed");
   require(f.exists("locked/file") && util.getPackages().at("a").files == info.files,
           "failed unlink lost ownership");
+}
+
+// Run the real permission test with ordinary credentials even when package
+// builds invoke Meson as root. Never change credentials in the test parent.
+void permission_failure()
+{
+  if (geteuid() != 0)
+  {
+    permission_failure_unprivileged();
+    return;
+  }
+  const pid_t child = fork();
+  require(child >= 0, "fork failed");
+  if (child == 0)
+  {
+    try
+    {
+      require(setgroups(0, nullptr) == 0 && setgid(65534) == 0 &&
+              setuid(65534) == 0, "could not drop root privileges");
+      permission_failure_unprivileged();
+      _exit(EXIT_SUCCESS);
+    }
+    catch (const std::exception& error)
+    {
+      std::cerr << error.what() << std::endl;
+      _exit(EXIT_FAILURE);
+    }
+  }
+  int status = 0;
+  pid_t waited;
+  do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+  require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "unprivileged permission regression failed");
 }
 
 void unopened()

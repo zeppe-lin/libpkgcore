@@ -29,12 +29,12 @@ if get_option('tests').allowed()
     dependencies: libpkgcore_dep,
   )
   foreach scenario : ['normal', 'package-failure', 'files-failure', 'permission', 'unopened']
-    test('pkgutil removal: ' + scenario, operations_test, args: [scenario])
+    test('pkgutil removal - ' + scenario, operations_test, args: [scenario])
   endforeach
 
   foreach scenario : ['install', 'truncated-open', 'truncated-footprint',
                       'truncated-install', 'install-failure', 'upgrade-failure']
-    test('pkgutil archive: ' + scenario, operations_test, args: [scenario])
+    test('pkgutil archive - ' + scenario, operations_test, args: [scenario])
   endforeach
 
   features_test = executable(
