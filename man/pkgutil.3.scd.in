@@ -68,7 +68,9 @@ Internal state includes:
 - root (filesystem root)
 - packages (map of installed packages)
 
-*db\_open()* must be called before most operations.
+*db\_open()* must succeed before database mutations, conflict checks,
+package extraction or ldconfig execution. Archive inspection and footprint
+generation do not require an open database.
 
 # DATABASE OPERATIONS
 
@@ -90,10 +92,14 @@ Internal state includes:
 	Checks for existence.
 
 *db\_rm\_pkg()*
-	Removes package and deletes owned files.
+	Removes package and deletes owned files, except shared or kept paths.
+	Missing files and nonempty directories are tolerated. Other filesystem
+	errors throw before the package record is erased.
 
 *db\_rm\_files()*
-	Removes files and updates ownership records.
+	Removes files and updates ownership records only after deletion
+	succeeds. Kept paths retain their filesystem contents but relinquish
+	ownership. Missing files and nonempty directories are tolerated.
 
 *db\_find\_conflicts()*
 	Detects file conflicts with existing packages.

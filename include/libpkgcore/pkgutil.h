@@ -166,6 +166,9 @@ public:
    * attempts to delete all files associated with the package from the
    * filesystem.  It handles file deletion carefully, avoiding
    * deletion of files that are also part of other installed packages.
+   * Missing files and nonempty directories are tolerated. Other errors
+   * throw before ownership records are changed; filesystem rollback
+   * is not provided.
    */
   void db_rm_pkg(const std::string& name);
 
@@ -180,6 +183,7 @@ public:
    * This overload of `db_rm_pkg` allows for selective file retention
    * during package removal.  Files listed in `keep_list` will not be
    * deleted even if they belong to the package being removed.
+   * Error handling is identical to the single-argument overload.
    */
   void db_rm_pkg(const std::string& name, const std::set<std::string>& keep_list);
 
@@ -194,7 +198,8 @@ public:
    * This method removes a set of files from the filesystem, taking
    * into account a `keep_list` of files that should not be deleted.
    * It also updates the package database to remove references to the
-   * deleted files from package records.
+   * supplied files from package records, including kept files.
+   * Ownership is changed only after the deletion pass succeeds.
    */
   void db_rm_files(std::set<std::string> files, const std::set<std::string>& keep_list);
 
@@ -345,6 +350,8 @@ public:
   //! @}
 
 private:
+  void require_open() const;
+
   /*!
    * \var utilname
    * \brief Name of the utility using this pkgutil instance.

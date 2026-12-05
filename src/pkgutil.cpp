@@ -163,6 +163,13 @@ pkgutil::pkgutil(const std::string& name)
 {
 }
 
+void
+pkgutil::require_open() const
+{
+  if (root.empty())
+    throw std::runtime_error("package database has not been opened");
+}
+
 /*!
  * \brief Opens the package database.
  * \param path Root path where the database is located.
@@ -296,6 +303,7 @@ pkgutil::db_open(const std::string& path)
 void
 pkgutil::db_commit()
 {
+  require_open();
   const std::string dbfilename     = root + PKG_DB;
   const std::string dbfilename_new = dbfilename +
                                      ".incomplete_transaction";
@@ -404,6 +412,7 @@ pkgutil::db_commit()
 void
 pkgutil::db_add_pkg(const std::string& name, const pkginfo_t& info)
 {
+  require_open();
   packages[name] = info;
 }
 
@@ -425,309 +434,90 @@ pkgutil::db_find_pkg(const std::string& name)
   return (packages.find(name) != packages.end());
 }
 
-/*!
- * \brief Removes a package from the database and deletes its files.
- * \param name Package name to remove.
- *
- * \details
- * This method removes a package from the database and attempts to
- * delete the files associated with it.  The removal process is done
- * in several phases:
+namespace {
 
- * 1.  Initial File Set:
- *     Retrieves the set of files belonging to the package being
- *     removed from the `packages` map.
- * 2.  Exclude Referenced Files:
- *     Iterates through all other packages in the database.  For each
- *     file in the initial file set, it checks if any other package
- *     still references this file.  If a file is referenced by another
- *     package, it is removed from the file set to be deleted.  This
- *     prevents deleting files that are shared or required by other
- *     installed packages.
- * 3.  File Deletion:
- *     Iterates through the remaining files in the file set
- *     (in reverse order to handle directory deletions correctly).
- *     For each file, it constructs the full path, checks if the file
- *     exists, and attempts to remove it using `remove()`.  If file
- *     removal fails (except for `ENOTEMPTY` errors which are ignored
- *     for directory removal), an error message is printed to
- *     `std::cerr`.
-
- * After file deletion, the package entry is removed from the
- * `packages` map.  The database changes are not committed to disk
- * until `db_commit()` is called.
- *
- * \note Reverse iteration over files is used to ensure directories
- *       are deleted after files within them.
- */
-void
-pkgutil::db_rm_pkg(const std::string& name)
+// Removing a missing entry is idempotent. A directory containing other
+// files is not an error: package removal must not delete those files.
+// All other errors are authoritative, including errors inspecting a path.
+void remove_owned_paths(const std::string& root,
+                        const pkgutil::files_t& files)
 {
-  std::set<std::string> files = packages[name].files;
-  packages.erase(name);
-
-#ifndef NDEBUG
-  std::cerr << "Removing package phase 1 (all files in package):"
-            << std::endl;
-  std::copy(files.begin(), files.end(),
-            std::ostream_iterator<std::string>(std::cerr, "\n"));
-  std::cerr << std::endl;
-#endif
-
-  /*
-   * Don't delete files that still have references from other
-   * packages.
-   */
-  for (packages_t::const_iterator
-       i = packages.begin(); i != packages.end(); ++i)
-  {
-    for (std::set<std::string>::const_iterator
-         j = i->second.files.begin(); j != i->second.files.end(); ++j)
-    {
-      files.erase(*j);
-    }
-  }
-
-#ifndef NDEBUG
-  std::cerr << "Removing package phase 2 "
-            << "(files that still have references excluded):"
-            << std::endl;
-  std::copy(files.begin(), files.end(),
-            std::ostream_iterator<std::string>(std::cerr, "\n"));
-  std::cerr << std::endl;
-#endif
-
-  /*
-   * Delete the files from filesystem.  Reverse iteration is important
-   * for directory removal to work correctly (remove files before
-   * directories).
-   */
-  for (std::set<std::string>::const_reverse_iterator
-       i = files.rbegin(); i != files.rend(); ++i)
+  for (auto i = files.rbegin(); i != files.rend(); ++i)
   {
     const std::string filename = root + *i;
-
-    if (file_exists(filename) && remove(filename.c_str()) == -1)
+    struct stat status;
+    if (lstat(filename.c_str(), &status) == -1)
     {
-      const char* msg = strerror(errno);
+      const int error = errno;
+      if (error == ENOENT)
+        continue;
+      throw std::runtime_error("could not inspect " + filename + ": " +
+                               strerror(error));
+    }
 
-      std::cerr << utilname << ": could not remove " << filename
-                << ": " << msg << std::endl;
+    if (remove(filename.c_str()) == -1)
+    {
+      const int error = errno;
+      if (error == ENOENT ||
+          (S_ISDIR(status.st_mode) &&
+           (error == ENOTEMPTY || error == EEXIST)))
+        continue;
+      throw std::runtime_error("could not remove " + filename + ": " +
+                               strerror(error));
     }
   }
 }
 
-/*!
- * \brief Removes a package from the database, keeping specified
- *        files.
- * \param name Package name to remove.
- * \param keep_list Set of files to keep (not delete) during package
- *                  removal.
- *
- * \details
- * This method is an overloaded version of `db_rm_pkg` that provides
- * the option to keep specific files from being deleted during
- * package removal.  It performs the following steps:
- *
- * 1.  Initial File Set:
- *     Retrieves the set of files belonging to the package to be
- *     removed.
- * 2.  Exclude Keep List Files:
- *     Removes files present in the `keep_list` from the initial file
- *     set.  These are the files that the user wants to preserve.
- * 3.  Exclude Referenced Files:
- *     Similar to the base `db_rm_pkg` method, it iterates through
- *     other packages and removes any files from the file set that are
- *     still referenced by other packages.
- * 4.  File Deletion:
- *     Deletes the remaining files in the file set from the
- *     filesystem, similar to the base `db_rm_pkg` method.
- *
- * After file deletion, the package entry is removed from the
- * `packages` map.  Database changes are not committed until
- * `db_commit()` is invoked.
- *
- * \note This overload allows for preserving configuration files or
- *       other specific files during package removal.
- */
+} // namespace
+
+void
+pkgutil::db_rm_pkg(const std::string& name)
+{
+  db_rm_pkg(name, {});
+}
+
 void
 pkgutil::db_rm_pkg(const std::string& name,
                    const std::set<std::string>& keep_list)
 {
-  std::set<std::string> files = packages[name].files;
+  require_open();
+  const auto package = packages.find(name);
+  if (package == packages.end())
+    return;
 
-  packages.erase(name);
+  files_t files = package->second.files;
+  for (const auto& file : keep_list)
+    files.erase(file);
 
-#ifndef NDEBUG
-  std::cerr << "Removing package phase 1 (all files in package):"
-            << std::endl;
-  std::copy(files.begin(), files.end(),
-            std::ostream_iterator<std::string>(std::cerr, "\n"));
-  std::cerr << std::endl;
-#endif
-
-  /*
-   * Don't delete files found in the keep list.
-   */
-  for (std::set<std::string>::const_iterator
-       i = keep_list.begin(); i != keep_list.end(); ++i)
+  for (const auto& other : packages)
   {
-    files.erase(*i);
+    if (other.first != name)
+      for (const auto& file : other.second.files)
+        files.erase(file);
   }
 
-#ifndef NDEBUG
-  std::cerr << "Removing package phase 2 "
-            << "(files that is in the keep list excluded):"
-            << std::endl;
-  std::copy(files.begin(), files.end(),
-            std::ostream_iterator<std::string>(std::cerr, "\n"));
-  std::cerr << std::endl;
-#endif
-
-  /*
-   * Don't delete files that still have references from other
-   * packages.
-   */
-  for (packages_t::const_iterator
-       i = packages.begin(); i != packages.end(); ++i)
-  {
-    for (std::set<std::string>::const_iterator
-         j = i->second.files.begin(); j != i->second.files.end(); ++j)
-    {
-      files.erase(*j);
-    }
-  }
-
-#ifndef NDEBUG
-  std::cerr << "Removing package phase 3 "
-            << "(files that still have references excluded):"
-            << std::endl;
-  std::copy(files.begin(), files.end(),
-            std::ostream_iterator<std::string>(std::cerr, "\n"));
-  std::cerr << std::endl;
-#endif
-
-  /*
-   * Delete the files from filesystem.  Reverse iteration is important
-   * for directory removal to work correctly (remove files before
-   * directories).
-   */
-  for (std::set<std::string>::const_reverse_iterator
-       i = files.rbegin(); i != files.rend(); ++i)
-  {
-    const std::string filename = root + *i;
-
-    if (file_exists(filename) && remove(filename.c_str()) == -1)
-    {
-      if (errno == ENOTEMPTY)
-      {
-        // Ignore ENOTEMPTY for directory removal
-        continue;
-      }
-
-      const char* msg = strerror(errno);
-
-      std::cerr << utilname << ": could not remove " << filename
-                << ": " << msg << std::endl;
-    }
-  }
+  // Do not publish removal of ownership if a filesystem operation fails.
+  // Earlier successful deletions cannot be rolled back by this primitive.
+  remove_owned_paths(root, files);
+  packages.erase(package);
 }
 
-/*!
- * \brief Removes specified files from the filesystem and database
- *        records.
- * \param files Set of files to remove.
- * \param keep_list Set of files to keep (not delete) during file
- *                  removal.
- *
- * \details
- * This method is designed to remove a specific set of files,
- * potentially across multiple packages, while respecting a list of
- * files to keep.  The process is as follows:
- *
- * 1.  Remove Database References:
- *     Iterates through all packages in the database.  For each
- *     package, it removes references to any file that is present in
- *     the input `files` set from the package's file list.  This
- *     ensures that the database is updated to reflect the removal of
- *     these files.
- * 2.  Exclude Keep List Files:
- *     Removes files present in the `keep_list` from the input `files`
- *     set.  These are the files that should be preserved.
- * 3.  File Deletion:
- *     Deletes the remaining files in the `files` set from the
- *     filesystem.  Similar to package removal, it iterates in reverse
- *     order and attempts to remove each file using `remove()`.
- *     Handles `ENOTEMPTY` errors gracefully and reports other removal
- *     errors to `std::cerr`.
- *
- * This method is useful for scenarios where a set of files needs to
- * be removed independently of package removal, such as cleaning up
- * orphaned or outdated files.  Database changes are committed only
- * when `db_commit()` is called.
- *
- * \note Reverse iteration during file deletion is important for
- *       correct directory removal.
- */
 void
 pkgutil::db_rm_files(std::set<std::string> files,
                      const std::set<std::string>& keep_list)
 {
-  /*
-   * Remove all references to these files from database.
-   */
-  for (packages_t::iterator
-       i = packages.begin(); i != packages.end(); ++i)
-  {
-    for (std::set<std::string>::const_iterator
-         j = files.begin(); j != files.end(); ++j)
-    {
-      i->second.files.erase(*j);
-    }
-  }
+  require_open();
+  files_t deletions = files;
+  for (const auto& file : keep_list)
+    deletions.erase(file);
 
-#ifndef NDEBUG
-  std::cerr << "Removing files:" << std::endl;
-  for (const auto& file : files)
-  {
-    std::cerr << file << std::endl;
-  }
-  std::cerr << std::endl;
-#endif
+  remove_owned_paths(root, deletions);
 
-  /*
-   * Don't delete files found in the keep list.
-   */
-  for (std::set<std::string>::const_iterator
-       i = keep_list.begin(); i != keep_list.end(); ++i)
-  {
-    files.erase(*i);
-  }
-
-  /*
-   * Delete the files from filesystem.  Reverse iteration is important
-   * for directory removal to work correctly (remove files before
-   * directories).
-   */
-  for (std::set<std::string>::const_reverse_iterator
-       i = files.rbegin(); i != files.rend(); ++i)
-  {
-    const std::string filename = root + *i;
-
-    if (file_exists(filename) && remove(filename.c_str()) == -1)
-    {
-      if (errno == ENOTEMPTY)
-      {
-        // Ignore ENOTEMPTY for directory removal
-        continue;
-      }
-
-      const char* msg = strerror(errno);
-
-      std::cerr << utilname << ": could not remove " << filename
-                << ": " << msg << std::endl;
-    }
-  }
+  // Kept files are intentionally relinquished as well: forced upgrades
+  // may transfer their ownership to the incoming package.
+  for (auto& package : packages)
+    for (const auto& file : files)
+      package.second.files.erase(file);
 }
 
 /*!
@@ -778,6 +568,7 @@ std::set<std::string>
 pkgutil::db_find_conflicts(const std::string& name,
                            const pkgutil::pkginfo_t& info)
 {
+  require_open();
   std::set<std::string> files;
 
   /*
@@ -1123,6 +914,7 @@ pkgutil::pkg_install(const std::string& filename,
                      bool upgrade)
     const
 {
+  require_open();
   struct archive*      archive;
   struct archive_entry* entry;
   unsigned int         i;
@@ -1308,6 +1100,7 @@ void
 pkgutil::ldconfig()
     const
 {
+  require_open();
   const std::string config = root + LDCONFIG_CONF;
   struct stat status;
   if (lstat(config.c_str(), &status) == -1)
